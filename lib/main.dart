@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
-import 'package:media_kit/media_kit.dart';
 import 'package:provider/provider.dart';
 import 'package:window_manager/window_manager.dart';
 import 'l10n/l10n.dart';
@@ -20,8 +19,6 @@ final navigatorKey = GlobalKey<NavigatorState>();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // Initialize the media_kit/libmpv backend used by the video/audio viewers.
-  MediaKit.ensureInitialized();
 
   // Restore the window box before the first frame, so the app doesn't appear
   // at the GTK default and then jump. Also installs a minimum size, which the

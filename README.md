@@ -82,7 +82,7 @@ It is also a perfectly ordinary, fast SSH client if you just want a shell.
 - **SFTP explorer** — browse, search, filter by type, show/hide dotfiles, multi-select, copy/move/paste, delete, and create.
 - **Transfers both ways** — upload files from the phone, download selections to it, with progress and per-file error reporting.
 - **Code editor** — `re_editor` with syntax highlighting, dirty-state tracking and save-back over SFTP. The editing connection is captured on open, so switching sessions doesn't break the file you're editing.
-- **Built-in viewers** — Markdown (with zoom and preview toggle), PDF, images including SVG, and **video/audio playback** via `media_kit` with a playback bar.
+- **Built-in viewers** — Markdown (with zoom and preview toggle), images including SVG, and **video/audio and PDF open in an external app** (the built-in players are temporarily removed — see below).
 - **External documents** — Word, Excel, PowerPoint, EPUB, ZIP and APK open in the system's own apps; the temp file is cleaned up afterwards.
 - **Terminal ↔ explorer sync** — optionally keep the explorer following the shell's working directory, or open a terminal at any folder.
 
@@ -151,6 +151,14 @@ flutter build linux        # Linux
 - `targetSdk` is intentionally pinned to **28** in `android/app/build.gradle.kts` for legacy shared-storage compatibility.
 - `MainActivity` must stay a `FlutterFragmentActivity`; `local_auth` needs it for the app lock.
 - The terminal uses a **vendored, patched copy of `xterm`** at `third_party/xterm`, wired in through `dependency_overrides`. Keyboard suggestions, dictation and inline image paste live there, not upstream.
+
+## 🧪 Temporarily removed: media and PDF viewers
+
+For lean Android test builds, the built-in **video/audio player** (`media_kit`, `media_kit_video`, `media_kit_libs_video`, `MediaKit.ensureInitialized`, the viewers and `media_playback_bar`) and the built-in **PDF viewer** (`pdfrx`) are removed. Tapping a media or PDF file in the explorer now uses the existing external-document path (`open_filex` on a temporary copy). Everything else (SSH, jump hosts, tmux, terminal, SFTP, editor, image/Markdown viewing, settings) is unchanged.
+
+- **Find the commit:** `git log --oneline --grep="Temporarily remove media"`.
+- **Bring it back:** `git revert <that-commit>` (it is one self-contained commit; the application ID and build tooling live in separate commits). Then run `flutter pub get`.
+- **Test build:** `scripts/build_test_apk.sh [output-dir]` builds a release ARM64-only APK and prints its path, size and signing certificate SHA-256.
 
 ## 🏗 Architecture overview
 

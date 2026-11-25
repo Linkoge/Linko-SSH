@@ -434,21 +434,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   bool _isPreviewMode = false;
   bool get isPreviewMode => _isPreviewMode;
 
-  // ---- PDF viewer ----------------------------------------------------------
-  // PDFs open in an embedded read-only viewer (pdfrx) on the editor tab instead
-  // of the code editor. The raw bytes are held in memory because SFTP-loaded
-  // files have no local path to hand to the viewer, and reading them once keeps
-  // the local/remote paths uniform.
-  static bool isPdfPath(String path) => path.toLowerCase().endsWith('.pdf');
-
-  Uint8List? _viewingPdfBytes;
-  Uint8List? get viewingPdfBytes => _viewingPdfBytes;
-  bool get isViewingPdf =>
-      _editingFilePath != null && _viewingPdfBytes != null;
-
   // ---- Image viewer ----------------------------------------------------------
   // Images open in an embedded viewer on the editor tab. Raster formats
-  // (PNG/JPG/…) are read as raw bytes — same scheme as the PDF viewer so local
+  // (PNG/JPG/…) are read as raw bytes — so local
   // and SFTP files share one path — and are view-only. SVG is text: it loads
   // through the normal editor path and toggles between a rendered preview and
   // the raw code editor, exactly like markdown.
@@ -474,34 +462,35 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   bool get isViewingImage =>
       _editingFilePath != null && _viewingImageBytes != null;
 
-  // ---- Video / audio player --------------------------------------------------
-  // Video and audio open in an embedded media_kit player on the editor tab.
-  // Local files are played directly from their path; SFTP files have no local
-  // path, so they are downloaded to a temp file first (cleaned up on close or
-  // when another file is opened).
+  // ---- Media / PDF: external open -------------------------------------------
+  // TEMPORARILY REMOVED: the built-in video/audio player (media_kit) and PDF
+  // viewer (pdfrx). These files go through the external-document path below
+  // (open_filex over a temp copy). See README "Temporarily removed".
   static const Set<String> _videoExtensions = {
     '.mp4', '.mkv', '.mov', '.avi', '.webm', '.m4v', '.flv', '.3gp', '.wmv'
   };
   static const Set<String> _audioExtensions = {
     '.mp3', '.wav', '.ogg', '.m4a', '.flac', '.aac', '.opus', '.wma'
   };
-
-  /// Whether [path] should open in the video player (by extension).
+  static bool isPdfPath(String path) => path.toLowerCase().endsWith('.pdf');
   static bool isVideoPath(String path) {
     final lower = path.toLowerCase();
     return _videoExtensions.any((ext) => lower.endsWith(ext));
   }
 
-  /// Whether [path] should open in the audio player (by extension).
   static bool isAudioPath(String path) {
     final lower = path.toLowerCase();
     return _audioExtensions.any((ext) => lower.endsWith(ext));
   }
 
-  /// Whether [path] is an Office document or unsupported binary format to open externally.
+  /// Whether [path] is media, a PDF, an Office document or another format the
+  /// app does not render itself, to be opened by an external app.
   static bool isOfficeOrExternalDocumentPath(String path) {
     final lower = path.toLowerCase();
-    return lower.endsWith('.docx') ||
+    return isPdfPath(lower) ||
+        isVideoPath(lower) ||
+        isAudioPath(lower) ||
+        lower.endsWith('.docx') ||
         lower.endsWith('.doc') ||
         lower.endsWith('.xlsx') ||
         lower.endsWith('.xls') ||
@@ -520,19 +509,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         lower.endsWith('.apk');
   }
 
-  String? _viewingMediaPath;
-  String? get viewingMediaPath => _viewingMediaPath;
-  // Local copy of a remote media file downloaded for playback; deleted once
+  // Local copy of a remote file handed to an external app; deleted once
   // it's no longer needed.
   File? _tempMediaFile;
-  bool get isViewingVideo =>
-      _editingFilePath != null &&
-      _viewingMediaPath != null &&
-      isVideoPath(_editingFilePath!);
-  bool get isViewingAudio =>
-      _editingFilePath != null &&
-      _viewingMediaPath != null &&
-      isAudioPath(_editingFilePath!);
 
   void _disposeTempMediaFile() {
     final temp = _tempMediaFile;
@@ -5212,30 +5191,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       // Read the content *before* updating _editingFilePath so the editor only
       // rebuilds (and initializes its controller) once the content is ready.
       // Otherwise the editor inits with empty content and never refreshes.
-      if (isVideoPath(file.path) || isAudioPath(file.path)) {
-        // Video/audio play through media_kit, which needs a local file path.
-        // Local files are played in place; remote files are downloaded to a
-        // temp file first.
-        if (isRemote && sshClient != null) {
-          final sftp = await _getSftpClient(session);
-          fileStream =
-              await sftp.open(file.path, mode: SftpFileOpenMode.read).timeout(const Duration(seconds: 5));
-          final bytes = await fileStream.readBytes().timeout(const Duration(seconds: 15));
-          final tempDir = await getTemporaryDirectory();
-          final tempFile = File('${tempDir.path}/${file.name}');
-          await tempFile.writeAsBytes(bytes);
-          _viewingMediaPath = tempFile.path;
-          _tempMediaFile = tempFile;
-        } else {
-          _viewingMediaPath = file.path;
-        }
-        _viewingPdfBytes = null;
-        _viewingImageBytes = null;
-        _editingFileContent = '';
-        _isPreviewMode = false;
-      } else if (isPdfPath(file.path) ||
-          (isImagePath(file.path) && !isSvgPath(file.path))) {
-        // PDFs and raster images are read as raw bytes and handed to the
+      if (isImagePath(file.path) && !isSvgPath(file.path)) {
+        // Raster images are read as raw bytes and handed to the
         // embedded viewer; there is no text content or editing involved. SVG
         // is excluded: being text, it goes through the editor path below so
         // it can be edited, with a rendered preview as the default mode.
@@ -5248,10 +5205,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         } else {
           bytes = await File(file.path).readAsBytes();
         }
-        final isPdf = isPdfPath(file.path);
-        _viewingPdfBytes = isPdf ? bytes : null;
-        _viewingImageBytes = isPdf ? null : bytes;
-        _viewingMediaPath = null;
+        _viewingImageBytes = bytes;
         _editingFileContent = '';
         _isPreviewMode = false;
       } else {
@@ -5266,9 +5220,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
           final localFile = File(file.path);
           content = await localFile.readAsString();
         }
-        _viewingPdfBytes = null;
         _viewingImageBytes = null;
-        _viewingMediaPath = null;
         _editingFileContent = content;
         // Markdown and SVG files open in their formatted preview by default;
         // everything else goes straight to the raw code editor.
@@ -5364,9 +5316,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     _disposeTempMediaFile();
     _editingFilePath = null;
     _editingFileContent = '';
-    _viewingPdfBytes = null;
     _viewingImageBytes = null;
-    _viewingMediaPath = null;
     _isFileDirty = false;
     _editingSshClient = null;
     _setTab(2); // Go back to files tab

@@ -73,7 +73,7 @@ Y si solo quieres una shell, también es un cliente SSH normal y rápido.
 - **Explorador SFTP** — navega, busca, filtra por tipo, muestra u oculta ocultos, selección múltiple, copiar/mover/pegar, borrar y crear.
 - **Transferencias en ambos sentidos** — sube archivos desde el móvil y descarga la selección a él, con progreso y detalle de errores por archivo.
 - **Editor de código** — `re_editor` con resaltado de sintaxis, indicador de cambios sin guardar y guardado por SFTP. La conexión de edición se captura al abrir, así que cambiar de sesión no rompe el archivo que estás editando.
-- **Visores integrados** — Markdown (con zoom y modo previsualización), PDF, imágenes incluido SVG, y **reproducción de vídeo y audio** con `media_kit` y barra de reproducción.
+- **Visores integrados** — Markdown (con zoom y modo previsualización), imágenes incluido SVG, y **vídeo, audio y PDF se abren en una app externa** (los reproductores integrados están quitados temporalmente, ver abajo).
 - **Documentos externos** — Word, Excel, PowerPoint, EPUB, ZIP y APK se abren con las apps del sistema; el archivo temporal se limpia después.
 - **Sincronía terminal ↔ explorador** — opcionalmente el explorador sigue el directorio de trabajo de la shell, o abres una terminal en cualquier carpeta.
 
@@ -142,6 +142,14 @@ flutter build linux        # Linux
 - `targetSdk` está fijado a propósito en **28** en `android/app/build.gradle.kts` por compatibilidad con el almacenamiento compartido legacy.
 - `MainActivity` debe seguir siendo un `FlutterFragmentActivity`; `local_auth` lo necesita para el bloqueo de la app.
 - La terminal usa una **copia parcheada y vendorizada de `xterm`** en `third_party/xterm`, enganchada por `dependency_overrides`. Las sugerencias de teclado, el dictado y el pegado de imágenes viven ahí, no en el paquete original.
+
+## 🧪 Eliminado temporalmente: visores de medios y PDF
+
+Para las builds de prueba ligeras en Android se quitan el **reproductor de vídeo/audio** (`media_kit`, `media_kit_video`, `media_kit_libs_video`, `MediaKit.ensureInitialized`, los visores y `media_playback_bar`) y el **visor de PDF** (`pdfrx`). Al tocar un archivo de medios o PDF en el explorador se usa la vía de documentos externos existente (`open_filex` sobre una copia temporal). Todo lo demás (SSH, saltos, tmux, terminal, SFTP, editor, imágenes/Markdown, ajustes) sigue igual.
+
+- **Encontrar el commit:** `git log --oneline --grep="Temporarily remove media"`.
+- **Recuperarlo:** `git revert <ese-commit>` (es un único commit autocontenido; el ID de aplicación y las herramientas de build van en commits aparte). Luego `flutter pub get`.
+- **Build de prueba:** `scripts/build_test_apk.sh [directorio-salida]` compila un APK release solo ARM64 e imprime ruta, tamaño y SHA-256 del certificado.
 
 ## 🏗 Arquitectura
 

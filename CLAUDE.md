@@ -160,6 +160,10 @@ All file listing, navigation, and editing are performed remotely over SFTP:
 - Directory navigation (`navigateUp`, `changeDirectory`) handles POSIX-style path manipulation on the SFTP client.
 - The code editor (`openFile`/`saveCurrentFile`) reads/writes via SFTP (`sftp().open(...)`). The editing SSH client (`_editingSshClient`) is captured at open time so editing keeps working even if the user switches the active session/tab afterward.
 
+### Temporarily removed: media and PDF viewers
+
+`media_kit*` and `pdfrx` (and their viewers, `media_playback_bar`) were removed in one commit ("Temporarily remove media…") to shrink test APKs; `git revert` it to restore them. Video, audio and PDF paths are matched by `AppState.isOfficeOrExternalDocumentPath`, so `openFile` hands them to `open_filex` through the same temp-file handling as Office documents. `test/media_removal_test.dart` keeps the packages out and the external path in. Don't add code that needs those packages outside a revert.
+
 ### Explorer navigation
 
 The path is a **breadcrumb of tappable segments** (`_buildBreadcrumb`), not the `Text` it used to be: climbing out of `/var/www/html/app/config` cost four presses of "subir un nivel" when the path was pure information. The row still scrolls reversed, so the deepest end stays visible.
