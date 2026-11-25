@@ -83,6 +83,14 @@ android {
         }
     }
 
+    packaging {
+        jniLibs {
+            // abiFilters alone did not remove the .so files plugins ship for
+            // other ABIs (dartjni, datastore_shared_counter): drop them here.
+            excludes += setOf("lib/armeabi-v7a/**", "lib/x86/**", "lib/x86_64/**")
+        }
+    }
+
     lint {
         // targetSdk is intentionally pinned to 28 (see defaultConfig) for legacy
         // shared-storage access. Play Store's lint flags that as a fatal error in

@@ -32,6 +32,9 @@ void main() {
 
   test('only arm64-v8a native libraries are packaged', () {
     expect(gradle, contains('abiFilters += listOf("arm64-v8a")'));
+    for (final abi in ['armeabi-v7a', 'x86_64']) {
+      expect(gradle, contains('lib/$abi/**'));
+    }
   });
 
   test('launcher label reads Linko SSH', () {
