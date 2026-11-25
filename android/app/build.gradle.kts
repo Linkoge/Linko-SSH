@@ -34,9 +34,13 @@ android {
     }
 
     defaultConfig {
-        // Kept unchanged across the rebrand so this build updates the installed
-        // app in place (same signing key required — see android/key.properties).
-        applicationId = "com.antigravity.terminalagent.terminal_agent"
+        // Linko's own id, so it installs beside the original Kammel app
+        // (com.antigravity.terminalagent.terminal_agent) without touching its
+        // data. The Kotlin namespace above is deliberately unchanged: it only
+        // names the source package, not the installed identity. Anything bound
+        // to the installed id (provider authorities, permissions) must use
+        // ${applicationId} — test/android_identity_test.dart enforces it.
+        applicationId = "com.linko.ssh"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion

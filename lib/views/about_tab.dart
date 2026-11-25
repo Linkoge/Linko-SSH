@@ -79,7 +79,7 @@ class AboutTab extends StatelessWidget {
             children: [
               _InfoRow(label: tr('APLICACIÓN'), value: 'Linko SSH'),
               Hairline(),
-              _InfoRow(label: tr('PAQUETE'), value: 'terminal_agent'),
+              _InfoRow(label: tr('PAQUETE'), value: 'com.linko.ssh'),
               Hairline(),
               const _VersionRow(),
               Hairline(),
