@@ -246,6 +246,10 @@ def deliver(repo, out, commit="HEAD", builder=None, env=None):
         raise BuildError("%s already exists with different content; refusing to overwrite it" % name)
     cert = cert_sha256(built, env or os.environ)
     meta = badging(built, env or os.environ)
+    if meta["package"] != APPLICATION_ID:
+        raise BuildError("built APK has package %s, expected %s" % (meta["package"], APPLICATION_ID))
+    if meta["abis"] != ["arm64-v8a"] or lib_abis(built) != ["arm64-v8a"]:
+        raise BuildError("built APK is not arm64-only: %s / %s" % (meta["abis"], lib_abis(built)))
     info = {"file": name, "version": ver["version_name"], "version_code": meta["version_code"], "commit": full_commit,
             "size": built.stat().st_size, "sha256": digest, "cert_sha256": cert}
     if not target.exists():

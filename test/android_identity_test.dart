@@ -30,6 +30,10 @@ void main() {
     }
   });
 
+  test('only arm64-v8a native libraries are packaged', () {
+    expect(gradle, contains('abiFilters += listOf("arm64-v8a")'));
+  });
+
   test('launcher label reads Linko SSH', () {
     expect(manifest, contains('android:label="Linko SSH"'));
   });

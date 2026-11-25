@@ -191,15 +191,29 @@ def test_health_passes_for_a_good_apk(repo, tmp_path, tools, monkeypatch, capsys
     assert "healthy" in capsys.readouterr().out
 
 
+def test_health_rejects_a_foreign_package_or_extra_abis_in_the_delivered_dir(repo, tmp_path, tools):
+    commit(repo)
+    out = deployed(repo, tmp_path)
+    info = lb.read_latest(out)
+    apk = out / info["file"]
+    ver = {"version_code": int(info["version_code"]), "version_name": info["version"]}
+    for kw, text in (({"package": "com.example.other"}, "package"), ({"abis": ("arm64-v8a", "x86_64")}, "arm64-v8a only")):
+        make_apk(apk, ver, **kw)
+        info.update(sha256=lb.sha256_file(apk), size=apk.stat().st_size)
+        lb.write_latest(out, info)
+        with pytest.raises(lb.BuildError, match=text):
+            lb.cmd_health(out, repo)
+
+
 @pytest.mark.parametrize("kw, text", [
     ({"package": "com.example.other"}, "package"),
-    ({"abis": ("arm64-v8a", "x86_64")}, "arm64-v8a only"),
+    ({"abis": ("arm64-v8a", "x86_64")}, "arm64-only"),
 ])
-def test_health_rejects_bad_apks(repo, tmp_path, tools, monkeypatch, kw, text):
+def test_delivery_refuses_wrong_package_or_extra_abis(repo, tmp_path, tools, kw, text):
     commit(repo)
-    out = deployed(repo, tmp_path, **kw)
     with pytest.raises(lb.BuildError, match=text):
-        lb.cmd_health(out, repo)
+        lb.deliver(repo, tmp_path / "out", builder=builder(**kw))
+    assert not list((tmp_path / "out").glob("*.apk"))
 
 
 def test_health_rejects_hash_and_version_mismatch(repo, tmp_path, tools):

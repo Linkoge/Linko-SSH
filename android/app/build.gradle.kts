@@ -51,6 +51,11 @@ android {
         // storage would break those without MANAGE_EXTERNAL_STORAGE. Play Store
         // upload needs >=34, but this app is sideloaded via `flutter run`/`build apk`.
         targetSdk = 28
+        // ARM64 only: some plugins (dartjni, datastore) ship armeabi-v7a/x86_64
+        // .so files that `--target-platform android-arm64` does not strip.
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }
