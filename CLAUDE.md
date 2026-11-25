@@ -164,6 +164,10 @@ All file listing, navigation, and editing are performed remotely over SFTP:
 
 `media_kit*` and `pdfrx` (and their viewers, `media_playback_bar`) were removed in one commit ("Temporarily remove media…") to shrink test APKs; `git revert` it to restore them. Video, audio and PDF paths are matched by `AppState.isOfficeOrExternalDocumentPath`, so `openFile` hands them to `open_filex` through the same temp-file handling as Office documents. `test/media_removal_test.dart` keeps the packages out and the external path in. Don't add code that needs those packages outside a revert.
 
+### Linko SSH identity and test builds
+
+`applicationId` is `com.linko.ssh` (label "Linko SSH"); the Kotlin namespace and the `com.antigravity.terminalagent/*` channel names stay, so the installed identity and the source package are different things. Anything bound to the installed id (provider authorities, custom permissions) must derive from `${applicationId}` or it collides with the original app — `test/android_identity_test.dart` pins the manifest. `scripts/linko_build.py` builds and delivers the ARM64-only release APK (`versionCode` = 100 + first-parent commit count, name `2.11.<n>`, atomic delivery, `latest.txt`, never overwrites a version) and implements the `.linko-deploy.json` backup/health/rollback hooks; `tests/test_linko_build.py` covers it. Build with explicit paths and the Gradle limits in `android/gradle.properties` (one worker, 2G heap).
+
 ### Explorer navigation
 
 The path is a **breadcrumb of tappable segments** (`_buildBreadcrumb`), not the `Text` it used to be: climbing out of `/var/www/html/app/config` cost four presses of "subir un nivel" when the path was pure information. The row still scrolls reversed, so the deepest end stays visible.

@@ -158,7 +158,17 @@ For lean Android test builds, the built-in **video/audio player** (`media_kit`, 
 
 - **Find the commit:** `git log --oneline --grep="Temporarily remove media"`.
 - **Bring it back:** `git revert <that-commit>` (it is one self-contained commit; the application ID and build tooling live in separate commits). Then run `flutter pub get`.
-- **Test build:** `scripts/build_test_apk.sh [output-dir]` builds a release ARM64-only APK and prints its path, size and signing certificate SHA-256.
+
+## 📦 Linko SSH test builds (`com.linko.ssh`)
+
+The Android `applicationId` is **`com.linko.ssh`** (launcher label *Linko SSH*), so it installs **beside** the original `com.antigravity.terminalagent.terminal_agent` app. The Kotlin namespace and the `com.antigravity.terminalagent/*` method-channel names are unchanged on purpose; every provider authority and custom permission comes from `${applicationId}` (pinned by `test/android_identity_test.dart`).
+
+`scripts/linko_build.py` (wrapper: `scripts/build_test_apk.sh [output-dir]`) builds a release **ARM64-only** APK and delivers it:
+
+- Version is automatic: build = 100 + first-parent commit count, `versionCode` = build, name = `2.11.<build>` (shown in About). `pubspec.yaml`'s version is not used for these builds, so `scripts/release.sh` and the changelog tests are unaffected.
+- Output (default `/home/codex/linko-apk`): `linko-ssh-2.11.<build>-arm64.apk` written to a temp file and renamed atomically, plus `latest.txt` (file, version, commit, bytes, SHA-256, signing cert). Earlier builds are kept; a version is never overwritten with different content; re-running on the same commit reuses the delivered file. APKs are never committed.
+- Signing: `android/key.properties` if present, otherwise the machine's default debug key. Keys are never generated or committed.
+- `.linko-deploy.json` wires `deploy`, `backup` (saves `latest.txt`), `health` (APK present, hash, package, arm64-only, versionCode, signature) and `rollback` (restores `latest.txt`, removes only the failed deploy's APK) to the same script. Tests: `tests/test_linko_build.py`.
 
 ## 🏗 Architecture overview
 

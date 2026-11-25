@@ -149,7 +149,17 @@ Para las builds de prueba ligeras en Android se quitan el **reproductor de víde
 
 - **Encontrar el commit:** `git log --oneline --grep="Temporarily remove media"`.
 - **Recuperarlo:** `git revert <ese-commit>` (es un único commit autocontenido; el ID de aplicación y las herramientas de build van en commits aparte). Luego `flutter pub get`.
-- **Build de prueba:** `scripts/build_test_apk.sh [directorio-salida]` compila un APK release solo ARM64 e imprime ruta, tamaño y SHA-256 del certificado.
+
+## 📦 Builds de prueba de Linko SSH (`com.linko.ssh`)
+
+El `applicationId` de Android es **`com.linko.ssh`** (nombre *Linko SSH*), así que se instala **junto a** la app original `com.antigravity.terminalagent.terminal_agent`. El namespace de Kotlin y los nombres de canal `com.antigravity.terminalagent/*` no cambian a propósito; toda autoridad de provider y permiso propio sale de `${applicationId}` (`test/android_identity_test.dart`).
+
+`scripts/linko_build.py` (envoltorio: `scripts/build_test_apk.sh [directorio]`) compila un APK release **solo ARM64** y lo entrega:
+
+- Versión automática: build = 100 + commits (first-parent), `versionCode` = build, nombre = `2.11.<build>` (visible en Acerca de). No usa la versión de `pubspec.yaml`, así que `scripts/release.sh` y los tests del changelog siguen igual.
+- Salida (por defecto `/home/codex/linko-apk`): `linko-ssh-2.11.<build>-arm64.apk` escrito a un temporal y renombrado atómicamente, más `latest.txt` (archivo, versión, commit, bytes, SHA-256, certificado). Se conservan los builds anteriores; nunca se sobrescribe una versión con otro contenido; repetir el mismo commit reutiliza el archivo. Los APK nunca van a git.
+- Firma: `android/key.properties` si existe; si no, la clave debug de la máquina. Nunca se generan ni se suben claves.
+- `.linko-deploy.json` enlaza `deploy`, `backup` (guarda `latest.txt`), `health` (APK, hash, paquete, solo arm64, versionCode, firma) y `rollback` (restaura `latest.txt`, borra solo el APK del despliegue fallido). Tests: `tests/test_linko_build.py`.
 
 ## 🏗 Arquitectura
 
