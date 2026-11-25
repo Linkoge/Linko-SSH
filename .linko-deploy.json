@@ -1,0 +1,6 @@
+{
+  "deploy_command": ["/usr/bin/python3", "-I", "scripts/linko_build.py", "deploy"],
+  "backup_command": ["/usr/bin/python3", "-I", "scripts/linko_build.py", "backup"],
+  "health_command": ["/usr/bin/python3", "-I", "scripts/linko_build.py", "health"],
+  "rollback_command": ["/usr/bin/python3", "-I", "scripts/linko_build.py", "rollback"]
+}
