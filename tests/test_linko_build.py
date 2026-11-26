@@ -255,11 +255,126 @@ def test_rollback_with_no_previous_latest_removes_it(repo, tmp_path, tools, monk
     assert not (out / info["file"]).exists() and not (out / "latest.txt").exists()
 
 
-def test_rollback_without_backup_refuses_to_guess(tmp_path, monkeypatch):
+def test_rollback_without_backup_is_a_safe_noop(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("DEPLOY_BACKUP_DIR", str(tmp_path / "empty"))
-    (tmp_path / "out").mkdir()
-    with pytest.raises(lb.BuildError, match="refusing"):
-        lb.cmd_rollback(tmp_path / "out")
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "keep.txt").write_text("x")
+    lb.cmd_rollback(out)
+    assert "nothing to roll back" in capsys.readouterr().out
+    assert (out / "keep.txt").exists()
+
+
+# ---- detached deploy -------------------------------------------------------------------------------------------------
+class FakeProc:
+    pid = 4242
+
+
+def test_deploy_returns_at_once_with_a_detached_locked_job(repo, tmp_path, monkeypatch, capsys):
+    commit(repo)
+    out = tmp_path / "out"
+    seen = {}
+
+    def popen(argv, **kw):
+        seen["argv"], seen["kw"] = argv, kw
+        assert lb.build_running(out)  # lock is held across the handoff
+        return FakeProc()
+
+    monkeypatch.setattr(lb.subprocess, "Popen", popen)
+    lb.cmd_deploy(repo, out, "HEAD")
+    assert "build-job" in seen["argv"]
+    assert seen["kw"]["start_new_session"] is True and seen["kw"]["pass_fds"]
+    assert lb.read_status(out)["state"] == "running"
+    assert "started in the background" in capsys.readouterr().out
+
+
+def test_deploy_is_a_noop_while_a_build_holds_the_lock(repo, tmp_path, monkeypatch, capsys):
+    out = tmp_path / "out"
+    fd = lb.open_lock(out)
+    assert lb.try_lock(fd)
+    try:
+        monkeypatch.setattr(lb.subprocess, "Popen", lambda *a, **k: pytest.fail("second build started"))
+        lb.cmd_deploy(repo, out, "HEAD")
+        assert "already running" in capsys.readouterr().out
+    finally:
+        os.close(fd)
+    assert not lb.build_running(out)
+
+
+def test_health_and_rollback_tolerate_a_build_in_progress(repo, tmp_path, monkeypatch, capsys):
+    out = tmp_path / "out"
+    monkeypatch.setenv("DEPLOY_BACKUP_DIR", str(tmp_path / "backup"))
+    fd = lb.open_lock(out)
+    assert lb.try_lock(fd)
+    try:
+        lb.write_status(out, "running")
+        lb.cmd_health(out, repo)  # no latest.txt yet, but a build is running
+        lb.cmd_rollback(out)
+        assert "in progress" in capsys.readouterr().out
+    finally:
+        os.close(fd)
+
+
+def test_health_passes_before_the_first_delivery(repo, tmp_path, capsys):
+    out = tmp_path / "out"
+    out.mkdir()
+    lb.cmd_health(out, repo)
+    assert "first delivery" in capsys.readouterr().out
+
+
+def test_health_fails_when_latest_is_missing_but_apks_exist(repo, tmp_path, tools):
+    commit(repo)
+    out = deployed(repo, tmp_path)
+    (out / "latest.txt").unlink()
+    with pytest.raises(lb.BuildError, match="latest.txt is missing"):
+        lb.cmd_health(out, repo)
+
+
+def test_failed_build_job_is_reported_by_health(repo, tmp_path, monkeypatch):
+    commit(repo)
+    out = tmp_path / "out"
+    fd = lb.open_lock(out)
+    assert lb.try_lock(fd)
+    monkeypatch.setenv("LINKO_LOCK_FD", str(fd))
+
+    def boom(*a, **k):
+        raise lb.BuildError("flutter build failed (exit 1)")
+
+    monkeypatch.setattr(lb, "deliver", boom)
+    monkeypatch.setattr(lb, "build_env", lambda r: {})
+    with pytest.raises(lb.BuildError):
+        lb.cmd_build_job(repo, out, "HEAD")
+    os.close(fd)
+    with pytest.raises(lb.BuildError, match="last build failed"):
+        lb.cmd_health(out, repo)
+
+
+def test_health_fails_if_the_job_died_without_a_result(repo, tmp_path):
+    out = tmp_path / "out"
+    lb.write_status(out, "running")  # nobody holds the lock: killed (e.g. OOM)
+    with pytest.raises(lb.BuildError, match="died"):
+        lb.cmd_health(out, repo)
+
+
+def test_successful_build_job_records_ok(repo, tmp_path, tools, monkeypatch):
+    commit(repo)
+    out = tmp_path / "out"
+    fd = lb.open_lock(out)
+    assert lb.try_lock(fd)
+    monkeypatch.setenv("LINKO_LOCK_FD", str(fd))
+    real = lb.deliver
+    monkeypatch.setattr(lb, "deliver", lambda r, o, c, env=None: real(r, o, c, builder=builder()))
+    monkeypatch.setattr(lb, "build_env", lambda r: {})
+    lb.cmd_build_job(repo, out, "HEAD")
+    os.close(fd)
+    assert lb.read_status(out)["state"] == "ok"
+    lb.cmd_health(out, repo)
+
+
+def test_gradle_heap_stays_low():
+    props = (Path(__file__).resolve().parents[1] / "android" / "gradle.properties").read_text()
+    assert "org.gradle.workers.max=1" in props
+    assert "-Xmx1536m" in props
 
 
 # ---- deploy configuration ----------------------------------------------------------------------------------------------

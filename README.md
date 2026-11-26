@@ -168,7 +168,7 @@ The Android `applicationId` is **`com.linko.ssh`** (launcher label *Linko SSH*),
 - Version is automatic: build = 100 + first-parent commit count, `versionCode` = build, name = `2.11.<build>` (shown in About). `pubspec.yaml`'s version is not used for these builds, so `scripts/release.sh` and the changelog tests are unaffected.
 - Output (default `/home/codex/linko-apk`): `linko-ssh-2.11.<build>-arm64.apk` written to a temp file and renamed atomically, plus `latest.txt` (file, version, commit, bytes, SHA-256, signing cert). Earlier builds are kept; a version is never overwritten with different content; re-running on the same commit reuses the delivered file. APKs are never committed.
 - Signing: `android/key.properties` if present, otherwise the machine's default debug key. Keys are never generated or committed.
-- `.linko-deploy.json` wires `deploy`, `backup` (saves `latest.txt`), `health` (APK present, hash, package, arm64-only, versionCode, signature) and `rollback` (restores `latest.txt`, removes only the failed deploy's APK) to the same script. Tests: `tests/test_linko_build.py`.
+- `.linko-deploy.json` wires `deploy` (starts the build as a detached background job under `<out>/.build/` — log, lock, status — and returns at once, so it fits a 120 s deploy timeout), `backup` (saves `latest.txt`), `health` (passes while a build runs or before the first delivery, fails on a failed build; otherwise APK present, hash, package, arm64-only, versionCode, signature) and `rollback` (restores `latest.txt`, removes only the failed deploy's APK) to the same script. Tests: `tests/test_linko_build.py`.
 
 ## 🏗 Architecture overview
 

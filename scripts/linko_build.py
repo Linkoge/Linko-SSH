@@ -4,10 +4,13 @@
 Subcommands (all configuration is explicit; nothing relies on an interactive shell):
 
   version   print the deterministic version for a commit
-  build     (alias: deploy) build the release ARM64 APK and deliver it atomically into --out
+  build     build the release ARM64 APK and deliver it atomically into --out (foreground)
+  deploy    start `build` as a detached background job (own session, log + lock + status under
+            <out>/.build/) and return at once; a second deploy while one runs is a no-op
   backup    save latest.txt (and the list of delivered APKs) into $DEPLOY_BACKUP_DIR
-  health    verify the newest delivered APK against latest.txt and the expected version
-  rollback  restore latest.txt and remove only the APK a failed deploy created
+  health    passes while a build runs or before the first delivery, fails on a failed build, else
+            verifies the newest delivered APK against latest.txt and the expected version
+  rollback  restore latest.txt and remove only the APK a failed deploy created (no-op if nothing to undo)
 
 It never publishes, pushes or deploys anywhere: the only writes are the output
 directory, the build tree and (for backup/rollback) $DEPLOY_BACKUP_DIR.
@@ -19,6 +22,7 @@ same pair (a re-run reuses the delivered file). pubspec.yaml's version is not
 the source for test builds; --build-name/--build-number override it.
 """
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -27,6 +31,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 
@@ -276,6 +281,96 @@ def default_builder(repo, ver, env=None):
     return apk
 
 
+# ---- detached build job --------------------------------------------------------------------------------------------
+def job_dir(out):
+    return Path(out) / ".build"
+
+
+def write_status(out, state, **extra):
+    d = job_dir(out)
+    d.mkdir(parents=True, exist_ok=True)
+    atomic_write(d / "status.json", json.dumps({"state": state, **extra}))
+
+
+def read_status(out):
+    try:
+        return json.loads((job_dir(out) / "status.json").read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def open_lock(out):
+    d = job_dir(out)
+    d.mkdir(parents=True, exist_ok=True)
+    return os.open(str(d / "build.lock"), os.O_RDWR | os.O_CREAT, 0o644)
+
+
+def try_lock(fd):
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+def build_running(out):
+    """True while some process holds the build lock (the lock dies with its holder, even on SIGKILL)."""
+    if not (job_dir(out) / "build.lock").exists():
+        return False
+    fd = open_lock(out)
+    try:
+        if try_lock(fd):
+            return False
+        return True
+    finally:
+        os.close(fd)
+
+
+def cmd_deploy(repo, out, commit):
+    """Start the build as a detached job and return immediately."""
+    fd = open_lock(out)
+    if not try_lock(fd):
+        os.close(fd)
+        print("a build is already running; not starting another")
+        return
+    log = job_dir(out) / "build.log"
+    argv = [sys.executable, "-I", str(Path(__file__).resolve()), "build-job",
+            "--repo", str(repo), "--out", str(out), "--commit", commit]
+    try:
+        write_status(out, "running", commit=commit, started=time.time())
+        with open(log, "ab") as logf:
+            # The child inherits the locked descriptor, so the lock outlives this process with no gap.
+            proc = subprocess.Popen(argv, cwd=str(repo), stdin=subprocess.DEVNULL, stdout=logf, stderr=logf,
+                                    start_new_session=True, pass_fds=(fd,), env={**os.environ, "LINKO_LOCK_FD": str(fd)})
+    except OSError:
+        write_status(out, "failed", error="could not start the build job")
+        raise
+    finally:
+        os.close(fd)
+    print("build started in the background (pid %d); log: %s" % (proc.pid, log))
+
+
+def cmd_build_job(repo, out, commit):
+    fd = int(os.environ.get("LINKO_LOCK_FD", "-1"))
+    if fd < 0 or not _is_locked_by_us(fd):
+        raise BuildError("build-job is started by `deploy`")
+    try:
+        info = deliver(repo, out, commit, env=build_env(repo))
+    except BaseException as error:
+        write_status(out, "failed", error=str(error) or type(error).__name__, finished=time.time())
+        raise
+    write_status(out, "ok", file=info["file"], finished=time.time())
+    print("delivered %s" % info["file"])
+
+
+def _is_locked_by_us(fd):
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # re-locking our own open file description succeeds
+        return True
+    except OSError:
+        return False
+
+
 # ---- deploy hooks --------------------------------------------------------------------------------------------------
 def backup_dir():
     value = os.environ.get("DEPLOY_BACKUP_DIR")
@@ -302,9 +397,13 @@ def cmd_backup(out):
 def cmd_rollback(out):
     dest = backup_dir()
     out = Path(out)
+    if build_running(out):
+        print("a build is still running; nothing to roll back yet")
+        return
     before_file = dest / "apks.before"
     if not before_file.is_file():
-        raise BuildError("no backup record in %s; refusing to guess what to remove" % dest)
+        print("no backup record in %s; nothing to roll back" % dest)
+        return
     before = set(before_file.read_text().split())
     for _, path in delivered(out):
         if path.name not in before:  # created by the failed deploy; earlier builds are never touched
@@ -321,9 +420,20 @@ def cmd_rollback(out):
 
 def cmd_health(out, repo):
     out = Path(out)
+    if build_running(out):
+        print("healthy: a build is in progress")
+        return
+    status = read_status(out)
+    if status and status.get("state") == "failed":
+        raise BuildError("last build failed: %s (log: %s)" % (status.get("error"), job_dir(out) / "build.log"))
+    if status and status.get("state") == "running":
+        raise BuildError("build job died without finishing (log: %s)" % (job_dir(out) / "build.log"))
     latest = read_latest(out)
     problems = []
     if not latest:
+        if not delivered(out):
+            print("healthy: no APK delivered yet (first delivery pending)")
+            return
         raise BuildError("latest.txt is missing in %s" % out)
     apk = out / latest.get("file", "")
     if not apk.is_file():
@@ -358,7 +468,7 @@ def cmd_health(out, repo):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("version", "build", "deploy", "backup", "health", "rollback"):
+    for name in ("version", "build", "build-job", "deploy", "backup", "health", "rollback"):
         p = sub.add_parser(name)
         p.add_argument("--repo", default=os.environ.get("DEPLOY_REPO") or ".")
         p.add_argument("--out", default=os.environ.get("LINKO_APK_DIR") or DEFAULT_OUT)
@@ -369,7 +479,11 @@ def main(argv=None):
         if args.command == "version":
             ver = version_for(commit_count(repo, args.commit))
             print(json.dumps({**ver, "file": apk_name(ver["version_name"])}))
-        elif args.command in ("build", "deploy"):
+        elif args.command == "deploy":
+            cmd_deploy(repo, Path(args.out), args.commit)
+        elif args.command == "build-job":
+            cmd_build_job(repo, Path(args.out), args.commit)
+        elif args.command == "build":
             env = build_env(repo)
             info = deliver(repo, args.out, args.commit, env=env)
             apk = Path(args.out) / info["file"]
