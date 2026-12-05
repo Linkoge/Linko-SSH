@@ -157,7 +157,7 @@ El `applicationId` de Android es **`com.linko.ssh`** (nombre *Linko SSH*), así 
 `scripts/linko_build.py` (envoltorio: `scripts/build_test_apk.sh [directorio]`) compila un APK release **solo ARM64** y lo entrega:
 
 - Versión automática: build = 100 + commits (first-parent), `versionCode` = build, nombre = `2.11.<build>` (visible en Acerca de). No usa la versión de `pubspec.yaml`, así que `scripts/release.sh` y los tests del changelog siguen igual.
-- Salida (por defecto `/home/codex/linko-apk`): `linko-ssh-2.11.<build>-arm64.apk` escrito a un temporal y renombrado atómicamente, más `latest.txt` (archivo, versión, commit, bytes, SHA-256, certificado). Se conservan los builds anteriores; nunca se sobrescribe una versión con otro contenido; repetir el mismo commit reutiliza el archivo. Los APK nunca van a git.
+- Salida (por defecto `/home/coding/linko-apk`): `linko-ssh-2.11.<build>-arm64.apk` escrito a un temporal y renombrado atómicamente, más `latest.txt` (archivo, versión, commit, bytes, SHA-256, certificado). Se conservan los builds anteriores; nunca se sobrescribe una versión con otro contenido; repetir el mismo commit reutiliza el archivo. Los APK nunca van a git.
 - Firma: `android/key.properties` si existe; si no, la clave debug de la máquina. Nunca se generan ni se suben claves.
 - `.linko-deploy.json` enlaza `deploy` (lanza la compilación como trabajo desacoplado en segundo plano bajo `<out>/.build/` —log, bloqueo, estado— y vuelve al instante), `backup` (guarda `latest.txt`), `health` (APK, hash, paquete, solo arm64, versionCode, firma) y `rollback` (restaura `latest.txt`, borra solo el APK del despliegue fallido). Tests: `tests/test_linko_build.py`.
 

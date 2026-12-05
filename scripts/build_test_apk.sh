@@ -3,7 +3,7 @@
 # <out>/linko-ssh-<version>-arm64.apk plus <out>/latest.txt. Prints the APK path,
 # byte size and signing certificate SHA-256. Never publishes, pushes or deploys.
 #
-#   scripts/build_test_apk.sh [output-dir]      (default: /home/codex/linko-apk)
+#   scripts/build_test_apk.sh [output-dir]      (default: /home/coding/linko-apk)
 #
 # Version = 2.11.<100 + first-parent commit count>, versionCode = the same number
 # (see scripts/linko_build.py). Signing: android/key.properties if present, else the
@@ -11,4 +11,4 @@
 # (override with FLUTTER_BIN, JAVA_HOME, ANDROID_HOME).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-exec python3 -I scripts/linko_build.py build --repo "$PWD" --out "${1:-${LINKO_APK_DIR:-/home/codex/linko-apk}}"
+exec python3 -I scripts/linko_build.py build --repo "$PWD" --out "${1:-${LINKO_APK_DIR:-/home/coding/linko-apk}}"

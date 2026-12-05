@@ -38,7 +38,7 @@ from pathlib import Path
 OFFSET = 100  # above the last published versionCode (74)
 NAME_PREFIX = "2.11"
 APPLICATION_ID = "com.linko.ssh"
-DEFAULT_OUT = "/home/codex/linko-apk"
+DEFAULT_OUT = "/home/coding/linko-apk"
 APK_RE = re.compile(r"^linko-ssh-(\d+\.\d+)\.(\d+)-arm64\.apk$")
 BUILD_TIMEOUT = 20 * 60
 TOOL_TIMEOUT = 120
@@ -76,7 +76,7 @@ def sdk_root(env=os.environ):
     for key in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
         if env.get(key) and Path(env[key]).is_dir():
             return Path(env[key])
-    for guess in (Path.home() / "Android" / "Sdk", Path("/home/codex/Android/Sdk")):
+    for guess in (Path.home() / "Android" / "Sdk", Path("/home/coding/Android/Sdk")):
         if guess.is_dir():
             return guess
     raise BuildError("Android SDK not found (set ANDROID_HOME)")
@@ -106,7 +106,7 @@ def java_home(env=os.environ):
 
 
 def flutter_bin(repo, env=os.environ):
-    for cand in (env.get("FLUTTER_BIN"), "/home/codex/tools/flutter/bin/flutter", str(Path(repo) / "sdk/flutter/bin/flutter")):
+    for cand in (env.get("FLUTTER_BIN"), "/home/coding/tools/flutter/bin/flutter", str(Path(repo) / "sdk/flutter/bin/flutter")):
         if cand and Path(cand).exists():
             return cand
     raise BuildError("flutter not found (set FLUTTER_BIN)")
