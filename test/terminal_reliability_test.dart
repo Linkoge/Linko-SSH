@@ -91,6 +91,40 @@ void main() {
     expect(_copy(t), contains('b'));
   });
 
+  testWidgets('viewport pixel changes are sent even on the same cell grid', (
+    tester,
+  ) async {
+    final sizes = <(int, int, int, int)>[];
+    final terminal = Terminal(
+      onResize: (cols, rows, width, height) =>
+          sizes.add((cols, rows, width, height)),
+    );
+    final view = GlobalKey<TerminalViewState>();
+    Future<void> layout(Size size) => tester.pumpWidget(
+      MaterialApp(
+        home: Center(
+          child: SizedBox.fromSize(
+            size: size,
+            child: TerminalView(terminal, key: view),
+          ),
+        ),
+      ),
+    );
+
+    await layout(const Size(400, 300));
+    final cell = view.currentState!.renderTerminal.cellSize;
+    final width = (30.25 * cell.width).ceil();
+    final height = (12.25 * cell.height).ceil();
+    await layout(Size(width.toDouble(), height.toDouble()));
+    expect(sizes.last, (30, 12, width, height));
+
+    await layout(Size(width + 1.0, height.toDouble()));
+    expect(sizes.last, (30, 12, width + 1, height));
+    final updates = sizes.length;
+    await layout(Size(width.toDouble(), cell.height / 2));
+    expect(sizes, hasLength(updates));
+  });
+
   group('the IME is not restarted by injected keys', () {
     testWidgets('quick-key taps on an untouched field cost no round trip', (
       tester,

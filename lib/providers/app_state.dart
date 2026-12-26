@@ -3414,6 +3414,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         if (identical(session.sshClient, client) &&
             session.connectionStatus == ConnectionStatus.remote) {
           session.connectionStatus = ConnectionStatus.disconnected;
+          _disposeWriters(session);
           tunnels.onSessionLost(session.id);
           _noteActivity(session, AgentState.disconnected);
           session.terminal.write(
@@ -3427,6 +3428,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         if (identical(session.sshClient, client) &&
             session.connectionStatus == ConnectionStatus.remote) {
           session.connectionStatus = ConnectionStatus.disconnected;
+          _disposeWriters(session);
           tunnels.onSessionLost(session.id);
           _noteActivity(session, AgentState.disconnected);
           session.lastError = ConnectionError.from(e as Object);
@@ -3570,6 +3572,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       writer.dispose();
     }
     session._outputWriters.clear();
+    // A dropped stream can end in the middle of an escape sequence. Local
+    // status messages and the next channel start a fresh stream.
+    session.terminal.endOutputStream();
   }
 
   /// Coalesce PTY resizes into one `window-change` per burst.

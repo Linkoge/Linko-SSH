@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dartssh2/dartssh2.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,6 +14,27 @@ import 'package:terminal_agent/services/tunnel_manager.dart';
 import 'package:terminal_agent/theme/app_theme.dart';
 import 'package:terminal_agent/views/terminal_quick_keys.dart';
 import 'package:terminal_agent/views/terminal_tab.dart';
+
+class _RecordingSshSession implements SSHSession {
+  final writes = <List<int>>[];
+
+  @override
+  void write(Uint8List data) => writes.add(data);
+
+  @override
+  void resizeTerminal(
+    int width,
+    int height, [
+    int pixelWidth = 0,
+    int pixelHeight = 0,
+  ]) {}
+
+  @override
+  void close() {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 Future<AppState> _state(WidgetTester tester) async {
   SharedPreferences.setMockInitialValues({'app_language': 'en'});
@@ -96,6 +118,33 @@ Future<List<String>> _pumpTerminal(WidgetTester tester, AppState state) async {
 }
 
 void main() {
+  testWidgets('Exit and hardware Ctrl+C each write one byte immediately',
+      (tester) async {
+    final state = await _state(tester);
+    await _pumpTerminal(tester, state);
+    final session = state.activeSession!;
+    final channel = _RecordingSshSession();
+    session
+      ..sshSession = channel
+      ..connectionStatus = ConnectionStatus.remote;
+    session.terminal.onOutput = state.sendTerminalInput;
+    addTearDown(() => state.closeSession(0));
+
+    state.toggleCtrl();
+    state.toggleShift();
+    await tester.pump();
+    await tester.tap(find.text('EXIT'));
+    expect(channel.writes, [[3]]);
+    expect(state.ctrlArmed, isFalse);
+    expect(state.shiftArmed, isFalse);
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    expect(channel.writes, [[3], [3]]);
+    await tester.pump(const Duration(milliseconds: 150));
+  });
+
   testWidgets('multiline prompt buttons insert one paste without submitting',
       (tester) async {
     final state = await _state(tester);

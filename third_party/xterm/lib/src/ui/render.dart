@@ -148,6 +148,7 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
   }
 
   TerminalSize? _viewportSize;
+  TerminalSize? _viewportPixels;
 
   final TerminalPainter _painter;
 
@@ -332,17 +333,21 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
   /// Update the viewport size in cells based on the current widget size in
   /// pixels.
   void _updateViewportSize() {
-    if (size <= _painter.cellSize) {
+    final columns = size.width ~/ _painter.cellSize.width;
+    final rows = _viewportHeight ~/ _painter.cellSize.height;
+    if (columns < 1 || rows < 1) {
       return;
     }
 
-    final viewportSize = TerminalSize(
-      size.width ~/ _painter.cellSize.width,
-      _viewportHeight ~/ _painter.cellSize.height,
+    final viewportSize = TerminalSize(columns, rows);
+    final viewportPixels = TerminalSize(
+      size.width.round(),
+      _viewportHeight.round(),
     );
 
-    if (_viewportSize != viewportSize) {
+    if (_viewportSize != viewportSize || _viewportPixels != viewportPixels) {
       _viewportSize = viewportSize;
+      _viewportPixels = viewportPixels;
       _resizeTerminalIfNeeded();
     }
   }
@@ -353,8 +358,8 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
       _terminal.resize(
         _viewportSize!.width,
         _viewportSize!.height,
-        (_viewportSize!.width * _painter.cellSize.width).round(),
-        (_viewportSize!.height * _painter.cellSize.height).round(),
+        _viewportPixels!.width,
+        _viewportPixels!.height,
       );
     }
   }

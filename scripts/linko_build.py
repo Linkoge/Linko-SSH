@@ -507,7 +507,7 @@ def main(argv=None):
         elif args.command == "backup":
             cmd_backup(args.out)
         elif args.command == "health":
-            cmd_health(args.out, repo)
+            cmd_health(args.out, repo, args.commit)
         elif args.command == "rollback":
             cmd_rollback(args.out)
     except (BuildError, subprocess.TimeoutExpired, OSError) as error:

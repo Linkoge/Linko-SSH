@@ -210,6 +210,15 @@ def test_health_passes_for_a_good_apk(repo, tmp_path, tools, monkeypatch, capsys
     assert "healthy" in capsys.readouterr().out
 
 
+def test_health_cli_checks_the_requested_commit(repo, tmp_path, tools):
+    published = commit(repo)
+    out = deployed(repo, tmp_path)
+    commit(repo)
+    args = ["health", "--repo", str(repo), "--out", str(out)]
+    assert lb.main([*args, "--commit", published]) == 0
+    assert lb.main([*args, "--commit", "HEAD"]) == 1
+
+
 def test_health_rejects_a_foreign_package_or_extra_abis_in_the_delivered_dir(repo, tmp_path, tools):
     commit(repo)
     out = deployed(repo, tmp_path)
@@ -415,8 +424,13 @@ def test_successful_build_job_records_ok(repo, tmp_path, tools, monkeypatch):
 
 def test_gradle_heap_stays_low():
     props = (Path(__file__).resolve().parents[1] / "android" / "gradle.properties").read_text()
+    jvm_args = next(line.partition("=")[2].split() for line in props.splitlines()
+                    if line.startswith("org.gradle.jvmargs="))
     assert "org.gradle.workers.max=1" in props
-    assert "-Xmx1536m" in props
+    assert "org.gradle.daemon=false" in props
+    assert "-Xmx1100m" in jvm_args
+    assert "-XX:ActiveProcessorCount=1" in jvm_args
+    assert "-XX:+UseSerialGC" in jvm_args
 
 
 # ---- deploy configuration ----------------------------------------------------------------------------------------------

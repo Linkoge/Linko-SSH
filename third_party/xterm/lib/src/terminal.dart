@@ -243,6 +243,9 @@ class Terminal with Observable implements TerminalState, EscapeHandler {
     notifyListeners();
   }
 
+  /// Ends the current stream without clearing the visible screen or history.
+  void endOutputStream() => _parser.reset();
+
   /// Sends a key event to the underlying program.
   ///
   /// See also:
@@ -374,6 +377,7 @@ class Terminal with Observable implements TerminalState, EscapeHandler {
     newHeight = max(newHeight, 1);
 
     onResize?.call(newWidth, newHeight, pixelWidth ?? 0, pixelHeight ?? 0);
+    if (newWidth == _viewWidth && newHeight == _viewHeight) return;
 
     //we need to resize both buffers so that they are ready when we switch between them
     _altBuffer.resize(_viewWidth, _viewHeight, newWidth, newHeight);

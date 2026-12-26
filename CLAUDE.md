@@ -36,9 +36,9 @@ All app state is centralized in a single `ChangeNotifier`, `AppState` (`lib/prov
 - `AppState` holds a list of `TerminalSession` objects (`_sessions`), each with its own `xterm.Terminal`, `ConnectionStatus` (`disconnected | connecting | remote`), and a `dartssh2.SSHClient`/`SSHSession` (remote shell).
 - Only one session is "active" at a time (`_activeSessionIndex`). Most getters (`terminal`, `connectionStatus`, `currentPath`, `files`, etc.) are convenience delegates to `activeSession`.
 - Connecting to a saved profile (`connectToSSH`) creates a *new* session and connects it via `_connectSessionToSSH`, then switches the active tab to the terminal.
-- `disconnect` / session loss tears down the session's SSH connection and marks it as disconnected.
+- On SSH loss, Linko flushes decoded output and discards any unfinished escape sequence before displaying the disconnect notice. The terminal keeps its scrollback for reconnect.
 - Connection setup opens the PTY without sending shell input. The shell can report its directory with OSC 7, and the explorer starts at the remote SFTP home. When path sync is enabled, explicit explorer navigation only sends `cd` when the terminal ends at a shell prompt.
-- The latest layout supplies both cells and pixels to the initial PTY request. Linko sends a window change when the channel opens and on first output, checks for layout changes after the next frame, and delivers the final size of a resize burst. Reconnect uses the current layout. `test/ssh_terminal_live_test.dart` exercises this with OpenSSH and tmux.
+- The latest layout supplies the cell grid and viewport pixels to the initial PTY request. Linko sends a window change when the channel opens and on first output, checks for layout changes after the next frame, and delivers the final size of a resize burst, including changes that leave the cell grid unchanged. Reconnect uses the current layout. `test/ssh_terminal_live_test.dart` exercises this with OpenSSH and tmux.
 
 ### Terminal touch gestures
 

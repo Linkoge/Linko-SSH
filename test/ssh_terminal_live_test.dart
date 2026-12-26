@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:terminal_agent/l10n/l10n.dart';
 import 'package:terminal_agent/providers/app_state.dart';
 import 'package:xterm/xterm.dart';
 
@@ -28,7 +29,9 @@ String _screen(Terminal t) {
 
 const _dialog = [
   'Accessing workspace:',
+  '/home/user/project',
   'Quick safety check: is this yours?',
+  'Security guide',
   '> 1. Yes, I trust this folder',
   '2. No, exit',
   'Enter to confirm',
@@ -201,17 +204,24 @@ void main() {
       );
 
       test(
-        'reconnecting types nothing and re-sends the size',
+        'reconnect redraws after an interrupted OSC and sends no input',
         () async {
           final (f, s) = await connect(tmux: tmux);
           final session = s.activeSession!;
           await eventually(() => f.size == '16 50');
           session.terminal.write('\x1b]7;file://fixture/project%20dir\x1b\\');
           expect(session.terminalCwd, '/project dir');
+          // Simulate a drop during an OSC title update, before its terminator
+          // and the rest of the remote repaint arrive.
+          session.terminal.write('\x1b[2J\x1b[H\x1b]2;updating');
           await f.dropConnections();
           await eventually(
             () => session.connectionStatus == ConnectionStatus.disconnected,
             reason: 'drop not noticed: ${session.connectionStatus}',
+          );
+          expect(
+            _screen(session.terminal),
+            contains(tr('Conexión cerrada por el servidor.')),
           );
           // The keyboard moved while there was no connection to tell.
           session.terminal.resize(44, 15);

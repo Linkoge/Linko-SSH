@@ -25,6 +25,9 @@ class EscapeParser {
   /// End of sequence or character being processed. Useful for debugging.
   int get tokenEnd => _queue.totalConsumed;
 
+  /// Discards an incomplete escape sequence when the output stream ends.
+  void reset() => _queue.reset();
+
   void write(String chunk) {
     _queue.unrefConsumedBlocks();
     _queue.add(chunk);
