@@ -29,7 +29,7 @@ import 'shortcut_manager_sheet.dart';
 class TerminalQuickKeys extends StatefulWidget {
   final AppState state;
 
-  /// Sends raw bytes to the PTY (the host resets the IME first).
+  /// Sends a key sequence to the PTY through the host.
   final void Function(String data) onSend;
 
   /// Inserts prompt text as a paste, or sends configured control sequences.

@@ -1,7 +1,11 @@
+import 'dart:typed_data';
+
+import 'package:dartssh2/dartssh2.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:terminal_agent/l10n/l10n.dart';
+import 'package:terminal_agent/models/connection_profile.dart';
 import 'package:terminal_agent/models/terminal_key_layer.dart';
 import 'package:terminal_agent/providers/app_state.dart';
 import 'package:terminal_agent/theme/app_theme.dart';
@@ -12,6 +16,7 @@ Future<List<String>> _pump(
   WidgetTester tester,
   AppState state, {
   Size size = const Size(360, 720),
+  void Function(String)? onSend,
 }) async {
   final sent = <String>[];
   tester.view.devicePixelRatio = 1.0;
@@ -31,7 +36,7 @@ Future<List<String>> _pump(
             const Spacer(),
             TerminalQuickKeys(
               state: state,
-              onSend: sent.add,
+              onSend: onSend ?? sent.add,
               onAction: (a) => sent.add('action:$a'),
             ),
           ],
@@ -48,6 +53,19 @@ Future<AppState> _state() async {
   L10n.notifier.value = AppLang.es;
   await L10n.load();
   return AppState();
+}
+
+class _RecordingSession implements SSHSession {
+  final writes = <List<int>>[];
+
+  @override
+  void write(Uint8List data) => writes.add(data);
+
+  @override
+  void close() {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {
@@ -132,6 +150,39 @@ void main() {
 
     expect(state.ctrlArmed, isTrue);
     expect(sent, isEmpty);
+  });
+
+  // "^C responds late, has to be pressed many times": every tap must hand
+  // exactly one 0x03 over synchronously, on the tap itself — no frame, timer
+  // or settle in between, and CTRL left armed must not reshape it.
+  testWidgets('^C sends one 0x03 per tap, immediately', (tester) async {
+    final state = await _state();
+    final channel = _RecordingSession();
+    state.createNewSession(
+      profile: ConnectionProfile(id: 'test', name: 'Test', host: 'localhost',
+          port: 22, username: 'test'),
+      connect: false,
+    );
+    state.activeSession!
+      ..sshSession = channel
+      ..connectionStatus = ConnectionStatus.remote;
+    state.activeSession!.terminal.write('\x1b[?2004h');
+    await _pump(tester, state, onSend: state.sendTerminalInput);
+
+    for (var i = 1; i <= 4; i++) {
+      await tester.tap(find.text('^C').first);
+      expect(channel.writes, List.generate(i, (_) => [3]),
+          reason: 'each tap must reach the channel before any further frame');
+      await tester.pump(const Duration(milliseconds: 30));
+    }
+
+    await tester.tap(find.text('CTRL').first);
+    await tester.pump();
+    expect(state.ctrlArmed, isTrue);
+    await tester.tap(find.text('^C').first);
+    expect(channel.writes, List.generate(5, (_) => [3]));
+    expect(state.ctrlArmed, isFalse);
+    state.closeSession(0);
   });
 
   testWidgets('hiding a layer removes its tab and keeps a valid selection',

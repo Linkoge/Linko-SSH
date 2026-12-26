@@ -119,8 +119,13 @@ class _LineReflow {
         lineFilled = true;
       }
 
-      // Leave the last cell to the next iteration if it's a wide char.
-      if (lineFilled && line.getWidth(from + cellsToCopy - 1) == 2) {
+      // Move a wide glyph to the next line if it can fit there. At one
+      // column it will be clipped, but deferring it would allocate lines
+      // forever without consuming any cells.
+      if (lineFilled &&
+          newWidth > 1 &&
+          cellsToCopy > 0 &&
+          line.getWidth(from + cellsToCopy - 1) == 2) {
         cellsToCopy--;
       }
 

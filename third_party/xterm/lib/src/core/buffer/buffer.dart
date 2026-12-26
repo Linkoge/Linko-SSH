@@ -4,6 +4,7 @@ import 'package:xterm/src/core/buffer/cell_offset.dart';
 import 'package:xterm/src/core/buffer/line.dart';
 import 'package:xterm/src/core/buffer/range_line.dart';
 import 'package:xterm/src/core/buffer/range.dart';
+import 'package:xterm/src/core/buffer/segment.dart';
 import 'package:xterm/src/core/charset.dart';
 import 'package:xterm/src/core/cursor.dart';
 import 'package:xterm/src/core/reflow.dart';
@@ -190,7 +191,9 @@ class Buffer {
   /// cursor.
   void eraseLineToCursor() {
     currentLine.isWrapped = false;
-    currentLine.eraseRange(0, _cursorX, terminal.cursor);
+    // Linko patch: EL 1 includes the cursor cell (upstream stopped one short,
+    // and at column 0 erased nothing — after reading cell -1, see eraseRange).
+    currentLine.eraseRange(0, min(_cursorX + 1, viewWidth), terminal.cursor);
   }
 
   /// Erases the line at the current cursor position.
@@ -564,6 +567,16 @@ class Buffer {
     range = range.normalized;
 
     final builder = StringBuffer();
+    // The logical line being assembled: soft-wrapped rows are joined, and only
+    // a real line end trims trailing whitespace (Linko patch: copying used to
+    // keep whatever spaces a program padded a row with).
+    final logical = StringBuffer();
+    BufferSegment? previous;
+
+    void endLogicalLine() {
+      builder.write(logical.toString().trimRight());
+      logical.clear();
+    }
 
     for (var segment in range.toSegments()) {
       if (segment.line < 0 || segment.line >= height) {
@@ -573,12 +586,33 @@ class Buffer {
       if (!(segment.line == range.begin.y ||
           segment.line == 0 ||
           line.isWrapped)) {
+        endLogicalLine();
         builder.write("\n");
+      } else if (previous != null && line.isWrapped) {
+        // The previous segment's final blanks sit inside this logical line.
+        logical.write(_trailingBlanks(previous));
       }
-      builder.write(line.getText(segment.start, segment.end));
+      previous = segment;
+      logical.write(line.getText(segment.start, segment.end));
     }
+    endLogicalLine();
 
     return builder.toString();
+  }
+
+  /// Restore blanks trimmed by [BufferLine.getText] at a soft wrap, up to the
+  /// end of the selection on that row.
+  String _trailingBlanks(BufferSegment segment) {
+    final line = lines[segment.line];
+    final begin = max(segment.start ?? 0, 0);
+    final end = min(segment.end ?? line.length, line.length);
+    var empty = 0;
+    for (var x = end - 1; x >= begin && line.getCodePoint(x) == 0; x--) {
+      // The second half of a wide glyph is not a blank.
+      if (x > 0 && line.getWidth(x - 1) == 2) break;
+      empty++;
+    }
+    return ' ' * empty;
   }
 
   /// Returns a debug representation of the buffer.

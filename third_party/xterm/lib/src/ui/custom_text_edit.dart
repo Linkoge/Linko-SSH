@@ -225,9 +225,16 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
 
   void reset() {
     _pendingSent = '';
+    widget.onComposing(null);
+    // Already at the sentinel: nothing to tell the IME. Every injected key
+    // (each ^C tap from the quick keys) used to call setEditingState, which on
+    // Android restarts the input connection — a platform round trip per tap,
+    // during which the keyboard may still answer with the *old* buffer and
+    // have it re-diffed into the shell. Hammering ^C was exactly the case that
+    // paid for it the most.
+    if (_currentEditingState == _initEditingState) return;
     _currentEditingState = _initEditingState;
     _connection?.setEditingState(_initEditingState);
-    widget.onComposing(null);
   }
 
   TextEditingValue get _initEditingState => widget.deleteDetection

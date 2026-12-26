@@ -8,9 +8,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Commands
 
-Two dependencies are vendored under `third_party/` and wired through `dependency_overrides` in `pubspec.yaml`: the patched `xterm`, and `dartssh2` — whose patch fixes an upstream bug where a channel's receive window is never replenished once exhausted, deadlocking any transfer over ~6 MB through a tunnel. Re-apply both patches if either package is upgraded.
+Two dependencies are vendored under `third_party/` and wired through `dependency_overrides` in `pubspec.yaml`: the patched `xterm`, and `dartssh2` — whose patches fix an upstream bug where a channel's receive window is never replenished once exhausted (deadlocking any transfer over ~6 MB through a tunnel), replenish it in half-window steps instead of one `WINDOW_ADJUST` per incoming packet, set **`TCP_NODELAY`** on the socket (Dart leaves Nagle on, so a lone ^C waited for the previous packet's ACK), and stop `SSHClient.close()` throwing on a transport that already died (which aborted every reconnect after a network drop). All are marked `Linko patch`. Re-apply them if either package is upgraded.
 
-The `xterm` patches worth knowing about, beyond Gboard inline image paste: `TerminalMouseButton` reports wheel buttons as `64 + 0…3`, not upstream's `64 + 4…7` (which sets bit 2 — the Shift modifier — so every wheel event reached the remote as Shift+Wheel, and tmux leaves `S-WheelUpPane` unbound, i.e. scrolling a tmux session did nothing); `TerminalScrollGestureHandler` was rewritten around the gesture arena (see Terminal touch gestures); and touch taps are no longer forwarded to the application as mouse clicks, only real mouse taps are. `_onKeyboardShow` no longer jumps the viewport to the bottom unconditionally (see Selecting and copying text).
+The `xterm` patches worth knowing about, beyond Gboard inline image paste: `TerminalMouseButton` reports wheel buttons as `64 + 0…3`, not upstream's `64 + 4…7` (which sets bit 2 — the Shift modifier — so every wheel event reached the remote as Shift+Wheel, and tmux leaves `S-WheelUpPane` unbound, i.e. scrolling a tmux session did nothing); `TerminalScrollGestureHandler` was rewritten around the gesture arena (see Terminal touch gestures); and touch taps are no longer forwarded to the application as mouse clicks, only real mouse taps are. `_onKeyboardShow` no longer jumps the viewport to the bottom unconditionally (see Selecting and copying text). `BufferLine.getText` reads never-written cells as spaces (see Selecting and copying text), and `CSI 1 K` erases through the cursor without indexing cell -1.
 
 The Flutter SDK is vendored inside this repo at `sdk/flutter` (a full flutter/flutter checkout used as the project's Dart/Flutter SDK — it is not part of the app's own source and generally doesn't need to be touched). If `flutter` is not on `PATH`, use `sdk/flutter/bin/flutter`.
 
@@ -37,6 +37,8 @@ All app state is centralized in a single `ChangeNotifier`, `AppState` (`lib/prov
 - Only one session is "active" at a time (`_activeSessionIndex`). Most getters (`terminal`, `connectionStatus`, `currentPath`, `files`, etc.) are convenience delegates to `activeSession`.
 - Connecting to a saved profile (`connectToSSH`) creates a *new* session and connects it via `_connectSessionToSSH`, then switches the active tab to the terminal.
 - `disconnect` / session loss tears down the session's SSH connection and marks it as disconnected.
+- Connection setup opens the PTY without sending shell input. The shell can report its directory with OSC 7, and the explorer starts at the remote SFTP home. When path sync is enabled, explicit explorer navigation only sends `cd` when the terminal ends at a shell prompt.
+- The latest layout supplies both cells and pixels to the initial PTY request. Linko sends a window change when the channel opens and on first output, checks for layout changes after the next frame, and delivers the final size of a resize burst. Reconnect uses the current layout. `test/ssh_terminal_live_test.dart` exercises this with OpenSSH and tmux.
 
 ### Terminal touch gestures
 
@@ -56,6 +58,8 @@ Four touch gestures share the same pixels, and they are resolved by the **gestur
 ### Selecting and copying text
 
 Copying is the one thing on that table with **no second entrance**, so it gets defended twice.
+
+Selection text preserves blank cells as spaces, joins wrapped rows, and trims trailing whitespace at the end of each logical line. A wide glyph counts as one character. `test/terminal_reliability_test.dart` covers these cases.
 
 `TerminalSelectionArea` (`lib/widgets/terminal_selection.dart`) is the Android-style layer over xterm's bare word selection: two draggable handles plus the COPIAR / PEGAR / TODO bar. Its geometry is written for a terminal that is *short* — with the soft keyboard, the toolbar and the quick keys on screen a phone has a handful of lines left — because the `Stack` it draws in **clips**, and a handle painted past an edge is visible and untappable:
 
@@ -95,6 +99,8 @@ Alt-buffer scrolling (tmux, and any TUI agent running under it) lives in the ven
 The terminal has no text field of its own, so xterm attaches the IME to `CustomTextEdit` (`third_party/xterm/lib/src/ui/custom_text_edit.dart`): a hidden buffer holding the four-space sentinel `'  |  '`, whose middle is whatever the keyboard has typed. On each `updateEditingValue` the typed region is diffed against `_pendingSent` — the mirror of what has already been forwarded — and the difference goes to the shell as backspaces plus a tail.
 
 The diff is what makes keyboard-side edits work at all: swipe typing replacing a word, autocorrect, and Gboard's fix-the-last-word all arrive as a *rewrite* of text already sent, never as an append.
+
+Quick keys apply sticky modifiers and write the bytes to SSH before resetting the IME. `reset()` skips the platform call when the keyboard buffer is already at the sentinel. The SSH socket uses `TCP_NODELAY`.
 
 **Do not wipe the buffer after forwarding.** Upstream called `setEditingState` after every committed character; on Android that restarts the input connection, which ends any running voice-typing session (dictation kept cutting out mid-sentence) and leaves the keyboard with no context to predict from. The mirror is cleared on Enter (`performAction`), on an injected key (`reset()`, from `TerminalTab._sendTerminalKey`), when the connection opens or closes, and past `_maxPendingLength`. `test/terminal_ime_test.dart` pins this down, including that ordinary typing still yields exactly the right bytes.
 

@@ -220,6 +220,21 @@ def signing_description(repo):
     return "release key from android/key.properties" if props.exists() else "default debug key (~/.android/debug.keystore)"
 
 
+def verify_apk(apk, expected, env=os.environ):
+    """Validate the signed artifact before updating publication metadata."""
+    meta = badging(apk, env)
+    if meta["package"] != APPLICATION_ID:
+        raise BuildError("APK has package %s, expected %s" % (meta["package"], APPLICATION_ID))
+    if meta["version_code"] != expected["version_code"]:
+        raise BuildError("APK versionCode is %s, expected %s" % (meta["version_code"], expected["version_code"]))
+    if meta["version_name"] != expected["version_name"]:
+        raise BuildError("APK versionName is %s, expected %s" % (meta["version_name"], expected["version_name"]))
+    entries = lib_abis(apk)
+    if meta["abis"] != ["arm64-v8a"] or entries != ["arm64-v8a"]:
+        raise BuildError("APK must be arm64-only (arm64-v8a only): %s / %s" % (meta["abis"], entries))
+    return cert_sha256(apk, env)
+
+
 def deliver(repo, out, commit="HEAD", builder=None, env=None):
     """Build (or reuse) the APK for [commit] and deliver it into [out]. Returns the info dict."""
     out = Path(out)
@@ -238,8 +253,9 @@ def deliver(repo, out, commit="HEAD", builder=None, env=None):
     if target.exists():
         recorded = json.loads(sidecar.read_text()) if sidecar.exists() else None
         if recorded and recorded.get("commit") == full_commit and recorded.get("sha256") == sha256_file(target):
-            info = recorded  # same commit re-run: keep the delivered file exactly as it was
-            info["reused"] = True
+            cert = verify_apk(target, ver, env or os.environ)
+            info = {**recorded, "version": ver["version_name"], "version_code": ver["version_code"],
+                    "file": name, "size": target.stat().st_size, "cert_sha256": cert, "reused": True}
             write_latest(out, info)
             return info
         if recorded and recorded.get("commit") != full_commit:
@@ -249,13 +265,8 @@ def deliver(repo, out, commit="HEAD", builder=None, env=None):
     digest = sha256_file(built)
     if target.exists() and sha256_file(target) != digest:
         raise BuildError("%s already exists with different content; refusing to overwrite it" % name)
-    cert = cert_sha256(built, env or os.environ)
-    meta = badging(built, env or os.environ)
-    if meta["package"] != APPLICATION_ID:
-        raise BuildError("built APK has package %s, expected %s" % (meta["package"], APPLICATION_ID))
-    if meta["abis"] != ["arm64-v8a"] or lib_abis(built) != ["arm64-v8a"]:
-        raise BuildError("built APK is not arm64-only: %s / %s" % (meta["abis"], lib_abis(built)))
-    info = {"file": name, "version": ver["version_name"], "version_code": meta["version_code"], "commit": full_commit,
+    cert = verify_apk(built, ver, env or os.environ)
+    info = {"file": name, "version": ver["version_name"], "version_code": ver["version_code"], "commit": full_commit,
             "size": built.stat().st_size, "sha256": digest, "cert_sha256": cert}
     if not target.exists():
         atomic_write(sidecar, json.dumps(info, indent=1) + "\n")
@@ -418,7 +429,7 @@ def cmd_rollback(out):
     print("restored latest.txt")
 
 
-def cmd_health(out, repo):
+def cmd_health(out, repo, commit=None):
     out = Path(out)
     if build_running(out):
         print("healthy: a build is in progress")
@@ -431,7 +442,7 @@ def cmd_health(out, repo):
     latest = read_latest(out)
     problems = []
     if not latest:
-        if not delivered(out):
+        if not status and not delivered(out):
             print("healthy: no APK delivered yet (first delivery pending)")
             return
         raise BuildError("latest.txt is missing in %s" % out)
@@ -445,23 +456,22 @@ def cmd_health(out, repo):
         problems.append("sha256 does not match latest.txt")
     if apk.stat().st_size != int(latest.get("size", -1)):
         problems.append("size does not match latest.txt")
-    meta = badging(apk)
-    if meta["package"] != APPLICATION_ID:
-        problems.append("package is %s, expected %s" % (meta["package"], APPLICATION_ID))
-    commit = os.environ.get("DEPLOY_COMMIT") or "HEAD"
+    commit = git(repo, "rev-parse", commit or os.environ.get("DEPLOY_COMMIT") or "HEAD")
     expected = version_for(commit_count(repo, commit))
-    if meta["version_code"] != expected["version_code"]:
-        problems.append("versionCode is %s, expected %s" % (meta["version_code"], expected["version_code"]))
-    if meta["version_name"] != expected["version_name"]:
-        problems.append("versionName is %s, expected %s" % (meta["version_name"], expected["version_name"]))
-    if meta["abis"] != ["arm64-v8a"] or lib_abis(apk) != ["arm64-v8a"]:
-        problems.append("ABIs are %s / %s, expected arm64-v8a only" % (meta["abis"], lib_abis(apk)))
-    cert = cert_sha256(apk)  # raises if the signature does not verify
-    if latest.get("cert_sha256") and cert != latest["cert_sha256"]:
+    cert = verify_apk(apk, expected)
+    if latest.get("commit") != commit:
+        problems.append("commit does not match latest.txt")
+    if latest.get("version") != expected["version_name"]:
+        problems.append("version does not match latest.txt")
+    if latest.get("version_code") != str(expected["version_code"]):
+        problems.append("versionCode does not match latest.txt")
+    if apk.name != apk_name(expected["version_name"]):
+        problems.append("APK filename does not match the expected version")
+    if cert != latest.get("cert_sha256"):
         problems.append("signing certificate differs from latest.txt")
     if problems:
         raise BuildError("health check failed: " + "; ".join(problems))
-    print("healthy: %s versionCode=%s cert=%s" % (apk.name, meta["version_code"], cert))
+    print("healthy: %s versionCode=%s cert=%s" % (apk.name, expected["version_code"], cert))
 
 
 # ---- cli -----------------------------------------------------------------------------------------------------------

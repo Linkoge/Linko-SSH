@@ -103,6 +103,8 @@ class _DownloadItem {
   final int size;
 }
 
+typedef _PtySize = ({int cols, int rows, int pixelWidth, int pixelHeight});
+
 class TerminalSession {
   final String id;
   String name;
@@ -117,7 +119,8 @@ class TerminalSession {
   // the file explorer's [currentPath]. Updated whenever the remote shell emits
   // an OSC 7 sequence (`ESC ] 7 ; file://host/path ST`); the git panel prefers
   // this over the explorer path so "cambios" reflects where the terminal is.
-  // Null until the shell reports it at least once (see [_seedCwdReporting]).
+  // Null until the shell reports it on its own; the app never installs a
+  // PROMPT_COMMAND for it (that would mean typing into the PTY).
   String? terminalCwd;
   // Stack of previously visited directories for this session's explorer, used
   // by [AppState.navigateBack]. Pushed in [AppState.changeDirectory] and
@@ -185,6 +188,14 @@ class TerminalSession {
   // answer that then goes quiet — i.e. it notified the user for leaving the
   // terminal. Set on every PTY resize and whenever the watch state is seeded.
   DateTime? redrawGraceUntil;
+  // Keep the layout across reconnects, but track what was sent per channel.
+  late _PtySize _layoutPtySize = (
+    cols: terminal.viewWidth,
+    rows: terminal.viewHeight,
+    pixelWidth: 0,
+    pixelHeight: 0,
+  );
+  _PtySize? _sentPtySize;
   // True while a reconnect attempt is in flight, so the banner button and the
   // on-resume sweep can't double-connect the same session.
   bool reconnecting = false;
@@ -2464,6 +2475,16 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         }
       },
       onTitleChange: (title) => _noteTitleEvidence(session, title),
+      // Layout can change while the channel is opening or disconnected.
+      onResize: (width, height, pixelWidth, pixelHeight) {
+        session._layoutPtySize = (
+          cols: width,
+          rows: height,
+          pixelWidth: pixelWidth,
+          pixelHeight: pixelHeight,
+        );
+        _scheduleResize(session);
+      },
     );
 
     session = TerminalSession(
@@ -3266,11 +3287,15 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     // and stale SFTP/SSH handles. Tunnels that were up keep their "desired"
     // flag, so syncOnConnect brings exactly those back.
     tunnels.onSessionLost(session.id);
-    session.sftpClient?.close();
+    // The previous connection is usually dead already (that's why we are
+    // reconnecting): closing it must not throw us out before the new one opens.
+    _closeQuietly(session.sftpClient?.close);
     session.sftpClient = null;
-    session.sshSession?.close();
+    _closeQuietly(session.sshSession?.close);
     session.sshSession = null;
-    session.sshClient?.close();
+    session._sentPtySize = null;
+    session.terminalCwd = null;
+    _closeQuietly(session.sshClient?.close);
     session.sshClient = null;
     session.connectionStatus = ConnectionStatus.connecting;
     session.lastError = null;
@@ -3296,9 +3321,13 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
       session.terminal.write('Autenticado correctamente. Abriendo terminal shell...\r\n');
 
+      final client = session.sshClient!;
+      final size = session._layoutPtySize;
       final pty = SSHPtyConfig(
-        width: session.terminal.viewWidth,
-        height: session.terminal.viewHeight,
+        width: size.cols,
+        height: size.rows,
+        pixelWidth: size.pixelWidth,
+        pixelHeight: size.pixelHeight,
       );
       if (initialCommand != null) {
         // Dedicated-purpose session (e.g. a `docker exec` shell from the
@@ -3325,15 +3354,23 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         session.sshSession = await session.sshClient!.shell(pty: pty);
       }
 
-      // Forward later size changes to the remote PTY, coalesced. xterm and
-      // resizeTerminal both use (width=cols, height=rows) order.
-      session.terminal.onResize = (width, height, pixelWidth, pixelHeight) {
-        _scheduleResize(session, width, height, pixelWidth, pixelHeight);
-      };
+      // The pty-req carried the size the terminal had when it was built; the
+      // terminal may have been laid out, or the keyboard may have moved, while
+      // the channel was opening. Re-send now (forced: also a harmless no-op
+      // nudge when nothing changed), after the next frame, and once the remote
+      // has drawn its first output — that is when `tmux attach` has read its
+      // client size. See [_syncPtySize].
+      final channel = session.sshSession!;
+      _syncPtySize(session, force: true);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (identical(session.sshSession, channel)) _syncPtySize(session);
+      });
+      var sawFirstOutput = false;
 
-      // Ask the remote shell to report its cwd via OSC 7 on every prompt, so the
-      // git panel tracks where the terminal actually is (see [terminalCwd]).
-      _seedCwdReporting(session);
+      // Nothing is ever typed into the PTY on connect or reconnect: with tmux
+      // the "shell" may be a re-attached Claude Code whose prompt would take
+      // the text as an answer. The cwd comes from OSC 7 when the remote shell
+      // already emits it (see [terminalCwd]), else from SFTP's `.` below.
 
       session.connectionStatus = ConnectionStatus.remote;
       session.started = true;
@@ -3344,16 +3381,6 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       _noteProfileConnected(profile);
       // First live SSH session → keep the process alive while backgrounded.
       _ensureBackgroundService();
-
-      // Port forwards declared on the profile (-L / -D / -R). Failures are
-      // reported per tunnel and never abort the connection.
-      await tunnels.syncOnConnect(
-        sessionId: session.id,
-        sessionName: session.name,
-        client: session.sshClient!,
-        tunnels: profile.tunnels,
-        log: (msg) => session.terminal.write('$msg\r\n'),
-      );
 
       // Separate batched writers for stdout/stderr: each keeps its own UTF-8
       // decoder so a multi-byte glyph split across packets is reassembled
@@ -3369,18 +3396,23 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         onTextWritten: (_) => _onTerminalOutput(session),
       );
       session._outputWriters.addAll([stdoutWriter, stderrWriter]);
-      session.sshSession!.stdout.listen(stdoutWriter.add);
-      session.sshSession!.stderr.listen(stderrWriter.add);
+      void receive(_TerminalWriter writer, List<int> data) {
+        if (!identical(session.sshSession, channel)) return;
+        if (!sawFirstOutput) {
+          sawFirstOutput = true;
+          _syncPtySize(session, force: true);
+        }
+        writer.add(data);
+      }
 
-      session.terminal.onOutput = (data) {
-        final out = _applyModifiers(data);
-        _noteInputEvidence(session, out);
-        session.sshSession!.write(utf8.encode(out));
-      };
+      channel.stdout.listen((data) => receive(stdoutWriter, data));
+      channel.stderr.listen((data) => receive(stderrWriter, data));
+      session.terminal.onOutput = (data) => _sendSessionInput(session, data);
 
       // Listen for connection loss
-      session.sshClient!.done.then((_) {
-        if (session.connectionStatus == ConnectionStatus.remote) {
+      client.done.then((_) {
+        if (identical(session.sshClient, client) &&
+            session.connectionStatus == ConnectionStatus.remote) {
           session.connectionStatus = ConnectionStatus.disconnected;
           tunnels.onSessionLost(session.id);
           _noteActivity(session, AgentState.disconnected);
@@ -3392,7 +3424,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
           notifyListeners();
         }
       }).catchError((e) {
-        if (session.connectionStatus == ConnectionStatus.remote) {
+        if (identical(session.sshClient, client) &&
+            session.connectionStatus == ConnectionStatus.remote) {
           session.connectionStatus = ConnectionStatus.disconnected;
           tunnels.onSessionLost(session.id);
           _noteActivity(session, AgentState.disconnected);
@@ -3405,6 +3438,16 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
           notifyListeners();
         }
       });
+
+      // Port forwards declared on the profile (-L / -D / -R). Failures are
+      // reported per tunnel and never abort the connection.
+      await tunnels.syncOnConnect(
+        sessionId: session.id,
+        sessionName: session.name,
+        client: client,
+        tunnels: profile.tunnels,
+        log: (msg) => session.terminal.write('$msg\r\n'),
+      );
 
       try {
         final sftp = await _getSftpClient(session);
@@ -3536,22 +3579,39 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   /// through, each step is an SSH packet and a full redraw, so a TUI like vim
   /// or htop reflows continuously while the drag is in flight. A trailing
   /// timer means the remote only ever sees the size the user settled on.
-  void _scheduleResize(
-    TerminalSession session,
-    int width,
-    int height,
-    int pixelWidth,
-    int pixelHeight,
-  ) {
+  void _scheduleResize(TerminalSession session) {
     _sessionResizeTimers[session.id]?.cancel();
-    _sessionResizeTimers[session.id] =
-        Timer(const Duration(milliseconds: 150), () {
+    _sessionResizeTimers[session.id] = Timer(const Duration(milliseconds: 150), () {
       _sessionResizeTimers.remove(session.id);
-      // Everything the remote repaints in response is old content in a new
-      // shape — see [TerminalSession.redrawGraceUntil].
-      session.redrawGraceUntil = DateTime.now().add(_redrawGrace);
-      session.sshSession?.resizeTerminal(width, height, pixelWidth, pixelHeight);
+      _syncPtySize(session);
     });
+  }
+
+  /// Flush the latest layout. A timer that fires before the channel opens
+  /// leaves the layout available for the initial PTY request or its correction.
+  void _syncPtySize(TerminalSession session, {bool force = false}) {
+    final channel = session.sshSession;
+    if (channel == null || session.connectionStatus == ConnectionStatus.disconnected) {
+      return;
+    }
+    final size = session._layoutPtySize;
+    if (!force && size == session._sentPtySize) return;
+    // A repaint in response to resize is existing content in a new shape.
+    session.redrawGraceUntil = DateTime.now().add(_redrawGrace);
+    try {
+      channel.resizeTerminal(size.cols, size.rows, size.pixelWidth, size.pixelHeight);
+      session._sentPtySize = size;
+    } catch (e) {
+      debugPrint('window-change failed: $e');
+    }
+  }
+
+  static void _closeQuietly(void Function()? close) {
+    try {
+      close?.call();
+    } catch (e) {
+      debugPrint('closing a dead connection: $e');
+    }
   }
 
   void _cleanupSession(TerminalSession session) {
@@ -3561,9 +3621,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     _disposeWriters(session);
     tunnels.removeSession(session.id);
     agents.removeSession(session.id);
-    session.sftpClient?.close();
-    session.sshSession?.close();
-    session.sshClient?.close();
+    _closeQuietly(session.sftpClient?.close);
+    _closeQuietly(session.sshSession?.close);
+    _closeQuietly(session.sshClient?.close);
     session.sftpClient = null;
     session.sshSession = null;
     session.sshClient = null;
@@ -3597,15 +3657,12 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  /// If SHIFT is armed, rewrite [data] to its shifted form and disarm:
+  /// Rewrite [data] to its shifted form:
   ///   - Tab (`\t`)            → `\x1b[Z`      (CSI Z / back-tab)
   ///   - arrows `\x1b[A…D`     → `\x1b[1;2A…D` (shift-modified cursor keys)
   ///   - a lone lowercase a-z  → its uppercase letter
   /// Anything else passes through unchanged.
   String _applyShiftModifier(String data) {
-    if (!_shiftArmed || data.isEmpty) return data;
-    _shiftArmed = false;
-    notifyListeners();
     if (data == '\t') return '\x1b[Z';
     final arrow = RegExp(r'^\x1b\[([A-D])$');
     final m = arrow.firstMatch(data);
@@ -3617,32 +3674,31 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     return data;
   }
 
-  /// If CTRL is armed, fold the first character of [data] into its control code
-  /// and disarm; otherwise return [data] unchanged. Control codes are the low
-  /// 5 bits of the ASCII letter (`'c' & 0x1f == 0x03`).
+  /// Fold the first character of [data] into its control code using the low
+  /// five bits of the ASCII letter (`'c' & 0x1f == 0x03`).
   String _applyCtrlModifier(String data) {
-    if (!_ctrlArmed || data.isEmpty) return data;
-    _ctrlArmed = false;
-    notifyListeners();
     if (data == '\x1b[3~') return '\x1b[3;5~'; // Ctrl + Delete
     final ctrl = String.fromCharCode(data.codeUnitAt(0) & 0x1f);
     return ctrl + data.substring(1);
   }
 
-  /// Apply every armed modifier to [data] before it reaches the shell. SHIFT is
-  /// applied first so a shifted key (e.g. Tab → `\x1b[Z`) is what CTRL then sees.
-  String _applyModifiers(String data) => _applyCtrlModifier(_applyShiftModifier(data));
-
-
-  // Send input directly to terminal
+  /// Sends a quick key to the active session through the same raw input path
+  /// as the terminal keyboard.
   void sendTerminalInput(String text) {
     final session = activeSession;
-    if (session == null) return;
-    final out = _applyModifiers(text);
+    if (session != null) _sendSessionInput(session, text);
+  }
+
+  void _sendSessionInput(TerminalSession session, String text) {
+    if (text.isEmpty) return;
+    final shifted = _shiftArmed ? _applyShiftModifier(text) : text;
+    final out = _ctrlArmed ? _applyCtrlModifier(shifted) : shifted;
+    final disarmed = _shiftArmed || _ctrlArmed;
+    _shiftArmed = false;
+    _ctrlArmed = false;
+    _typeLiteral(session, out);
     _noteInputEvidence(session, out);
-    if (session.connectionStatus == ConnectionStatus.remote && session.sshSession != null) {
-      session.sshSession!.write(utf8.encode(out));
-    }
+    if (disarmed) notifyListeners();
   }
 
   /// Write [text] straight to the active shell, bypassing the CTRL/SHIFT
@@ -3847,7 +3903,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> changeDirectory(String newPath) async {
     final session = activeSession;
     if (session == null || session.isLoadingFiles) return;
-    if (session.currentPath != newPath) {
+    final moved = session.currentPath != newPath;
+    if (moved) {
       // Selection and search are per-directory state; keep them only when the
       // path is unchanged (the refresh button re-enters the same directory).
       _selectedPaths = const {};
@@ -3856,6 +3913,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     }
     session.currentPath = newPath;
     await _loadFiles();
+    if (moved) _syncTerminalDirectory(session);
   }
 
   Future<void> navigateUp() async {
@@ -3882,6 +3940,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     _selectedPaths = const {};
     _fileSearchQuery = '';
     await _loadFiles();
+    if (session.currentPath != previousPath) _syncTerminalDirectory(session);
   }
 
   /// Returns to the directory visited right before the current one (the
@@ -3893,6 +3952,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     _selectedPaths = const {};
     _fileSearchQuery = '';
     await _loadFiles();
+    _syncTerminalDirectory(session);
   }
 
   // ---- Explorer: selection, clipboard & filters -----------------------------
@@ -5044,9 +5104,14 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     if (session == null) return;
     await _loadFilesForSession(session);
     notifyListeners();
-    _syncTerminalDirectory(session);
   }
 
+  /// "Sincronizar ruta con terminal": follows an explicit explorer navigation
+  /// with a `cd` in the shell. Only ever called from [changeDirectory],
+  /// [navigateUp] and [navigateBack] — never from a listing refresh, which runs
+  /// on connect, reconnect and tab switches, where typing into the PTY would
+  /// land in whatever is running (a re-attached tmux with Claude in it).
+  /// And only when the screen visibly ends at a shell prompt.
   Future<void> _syncTerminalDirectory(TerminalSession session) async {
     try {
       if (!_syncTerminalPath) return;
@@ -5056,6 +5121,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
           session.sshSession == null) {
         return;
       }
+      if (!_screenEndsAtShellPrompt(session)) return;
 
       final escaped = session.currentPath.replaceAll("'", "'\\''");
       // Add a space to avoid clogging shell history (common ignorespace setting)
@@ -5063,6 +5129,19 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     } catch (e) {
       debugPrint('Error al sincronizar directorio con terminal: $e');
     }
+  }
+
+  bool _screenEndsAtShellPrompt(TerminalSession session) {
+    final lines = _terminalTail(session, _watchTailLines)
+        .split('\n')
+        .map((l) => l.trimRight())
+        .toList();
+    while (lines.isNotEmpty && lines.last.trim().isEmpty) {
+      lines.removeLast();
+    }
+    if (lines.isEmpty) return false;
+    return AgentScreen.looksLikeShellPrompt(
+        lines.length > 14 ? lines.sublist(lines.length - 14) : lines);
   }
 
   Future<void> _loadFilesForSession(TerminalSession session) async {
@@ -5344,26 +5423,6 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     if (value.isEmpty) return;
     if (session.terminalCwd == value) return;
     session.terminalCwd = value;
-  }
-
-  /// Installs a `PROMPT_COMMAND` that emits OSC 7 on every prompt, so we can
-  /// track the shell's real cwd without polling. Best-effort: harmless on
-  /// shells that ignore `PROMPT_COMMAND` (they just fall back to the explorer
-  /// path). Sent with a small delay so it lands after the login shell is ready,
-  /// and with a leading space so it's kept out of history when `HISTCONTROL`
-  /// includes `ignorespace`.
-  void _seedCwdReporting(TerminalSession session) {
-    Future.delayed(const Duration(milliseconds: 900), () {
-      if (session.connectionStatus != ConnectionStatus.remote) return;
-      const cmd =
-          " PROMPT_COMMAND='printf \"\\033]7;file://\$HOSTNAME\$PWD\\033\\134\"'"
-          "\${PROMPT_COMMAND:+;\$PROMPT_COMMAND}\r";
-      try {
-        session.sshSession?.write(utf8.encode(cmd));
-      } catch (e) {
-        debugPrint('Error seeding cwd reporting: $e');
-      }
-    });
   }
 
   /// The directory git operations should run in for [session]: the terminal's

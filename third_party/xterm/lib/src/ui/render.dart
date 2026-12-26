@@ -353,8 +353,8 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
       _terminal.resize(
         _viewportSize!.width,
         _viewportSize!.height,
-        _painter.cellSize.width.round(),
-        _painter.cellSize.height.round(),
+        (_viewportSize!.width * _painter.cellSize.width).round(),
+        (_viewportSize!.height * _painter.cellSize.height).round(),
       );
     }
   }

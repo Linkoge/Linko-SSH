@@ -10,6 +10,14 @@ Future<SSHSocket> connectNativeSocket(
   Duration? timeout,
 }) async {
   final socket = await Socket.connect(host, port, timeout: timeout);
+  // Linko patch: Dart leaves Nagle's algorithm on, so an interactive keystroke
+  // (a lone ^C) waited for the ACK of whatever was sent before it — window
+  // adjusts streamed while a TUI redraws, an earlier key — and, against the
+  // peer's delayed ACK, arrived hundreds of milliseconds late. OpenSSH sets
+  // TCP_NODELAY on interactive sessions for the same reason.
+  try {
+    socket.setOption(SocketOption.tcpNoDelay, true);
+  } catch (_) {/* not a TCP socket */}
   return _SSHNativeSocket._(socket);
 }
 

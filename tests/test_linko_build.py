@@ -176,6 +176,25 @@ def test_failed_build_leaves_output_untouched(repo, tmp_path, tools):
     assert not list(out.glob("*.apk")) and lb.read_latest(out) is None
 
 
+@pytest.mark.parametrize("field, value, error", [
+    ("version_name", "0.0.1", "versionName"),
+    ("version_code", 1, "versionCode"),
+])
+def test_wrong_embedded_version_cannot_replace_latest(repo, tmp_path, tools, field, value, error):
+    commit(repo)
+    out = tmp_path / "out"
+    old = lb.deliver(repo, out, builder=builder())
+    commit(repo)
+
+    def wrong_version(repo, version, env):
+        return make_apk(tmp_path / "stale.apk", {**version, field: value})
+
+    with pytest.raises(lb.BuildError, match=error):
+        lb.deliver(repo, out, builder=wrong_version)
+    assert lb.read_latest(out)["file"] == old["file"]
+    assert list(out.glob("*.apk")) == [out / old["file"]]
+
+
 # ---- deploy hooks ----------------------------------------------------------------------------------------------------
 def deployed(repo, tmp_path, **kw):
     out = tmp_path / "out"
@@ -225,6 +244,22 @@ def test_health_rejects_hash_and_version_mismatch(repo, tmp_path, tools):
         lb.cmd_health(out, repo)
     commit(repo)  # HEAD now expects a higher versionCode than the delivered APK carries
     with pytest.raises(lb.BuildError, match="versionCode"):
+        lb.cmd_health(out, repo)
+
+
+@pytest.mark.parametrize("field, value, error", [
+    ("version", "0.0.1", "version does not match"),
+    ("version_code", "1", "versionCode does not match"),
+    ("commit", "wrong", "commit does not match"),
+    ("cert_sha256", "", "signing certificate differs"),
+])
+def test_health_checks_latest_metadata_against_the_apk_and_commit(
+        repo, tmp_path, tools, field, value, error):
+    commit(repo)
+    out = deployed(repo, tmp_path)
+    info = lb.read_latest(out)
+    lb.write_latest(out, {**info, field: value})
+    with pytest.raises(lb.BuildError, match=error):
         lb.cmd_health(out, repo)
 
 
@@ -353,6 +388,13 @@ def test_health_fails_if_the_job_died_without_a_result(repo, tmp_path):
     out = tmp_path / "out"
     lb.write_status(out, "running")  # nobody holds the lock: killed (e.g. OOM)
     with pytest.raises(lb.BuildError, match="died"):
+        lb.cmd_health(out, repo)
+
+
+def test_health_fails_if_completed_job_has_no_artifact(repo, tmp_path):
+    out = tmp_path / "out"
+    lb.write_status(out, "ok", file="missing.apk")
+    with pytest.raises(lb.BuildError, match="latest.txt is missing"):
         lb.cmd_health(out, repo)
 
 

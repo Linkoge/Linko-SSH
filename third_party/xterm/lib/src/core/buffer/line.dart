@@ -141,7 +141,7 @@ class BufferLine with IndexedItem {
     }
 
     // reset cell one to the right if end is second cell of a wide char
-    if (end < _length && getWidth(end - 1) == 2) {
+    if (end > 0 && end < _length && getWidth(end - 1) == 2) {
       eraseCell(end - 1, style);
     }
 
@@ -331,11 +331,26 @@ class BufferLine with IndexedItem {
       to = _length;
     }
 
+    // Linko patch: a cell nothing was written to (codepoint 0) is a blank on
+    // screen and must read as a space. Upstream dropped it, and TUIs that
+    // position words with cursor moves (Ink / Claude Code: `Accessing\e[1C
+    // workspace`) copied as "Accessingworkspace". Blanks after the last
+    // written cell are trailing padding, not content, and are left out; so is
+    // the second half of a wide glyph.
+    var last = to - 1;
+    while (last >= from && getCodePoint(last) == 0) {
+      last--;
+    }
+
     final builder = StringBuffer();
-    for (var i = from; i < to; i++) {
+    for (var i = from; i <= last; i++) {
       final codePoint = getCodePoint(i);
-      final width = getWidth(i);
-      if (codePoint != 0 && i + width <= to) {
+      if (codePoint == 0) {
+        if (i > 0 && getWidth(i - 1) == 2) continue;
+        builder.writeCharCode(0x20);
+        continue;
+      }
+      if (i + getWidth(i) <= to) {
         builder.writeCharCode(codePoint);
       }
     }

@@ -364,8 +364,9 @@ class _TerminalTabState extends State<TerminalTab> with WidgetsBindingObserver {
   }
 
   void _sendTerminalKey(AppState state, String keyString) {
-    _terminalViewKey.currentState?.resetInputConnection();
+    // Deliver the key before updating the IME's text mirror.
     state.sendTerminalInput(keyString);
+    _terminalViewKey.currentState?.resetInputConnection();
   }
 
   /// Re-point the alt-buffer listener at [terminal] (called on every build so it

@@ -320,7 +320,15 @@ class SSHChannelController {
     if (_done.isCompleted) return;
     if (_hasSentEOF) return;
     _hasSentEOF = true;
-    sendMessage(SSH_Message_Channel_EOF(recipientChannel: remoteId));
+    // Linko patch: like _sendCloseIfNeeded below. Tearing down a client whose
+    // transport already died (the network dropped) threw SSHStateError from
+    // here, out of SSHClient.close — and the reconnect that was cleaning up
+    // the dead connection never got to open a new one.
+    try {
+      sendMessage(SSH_Message_Channel_EOF(recipientChannel: remoteId));
+    } catch (e) {
+      printDebug?.call('SSHChannelController._sendEOFIfNeeded - error: $e');
+    }
   }
 
   void _sendCloseIfNeeded() {
@@ -361,6 +369,12 @@ class SSHChannelController {
     // forever. Reproducible as a hang at ~6 MB through a `-L` tunnel.
     final bytesToAdd = localInitialWindowSize - _localWindow;
     if (bytesToAdd <= 0) return;
+    // Linko patch: replenish in half-window steps, like OpenSSH, instead of
+    // after every incoming packet. Upstream answered each DATA packet with its
+    // own WINDOW_ADJUST, so a TUI streaming output kept the uplink busy with
+    // tiny packets queued in front of the user's keystrokes. Still fires when
+    // the window is exhausted (bytesToAdd == initial), so the fix above holds.
+    if (bytesToAdd < localInitialWindowSize ~/ 2) return;
     _localWindow = localInitialWindowSize;
 
     sendMessage(
